@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <img alt="CI" src="https://github.com/lobovit/janus/actions/workflows/ci.yml/badge.svg">
   <img alt="License: GPL v3" src="https://img.shields.io/badge/License-GPLv3-blue.svg">
   <img alt="C11" src="https://img.shields.io/badge/C-C11-00599C.svg">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20BSD-lightgrey.svg">

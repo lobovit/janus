@@ -67,6 +67,10 @@ default.profraw
 *.plist
 .cache/
 
+# Local planning
+PLAN.md
+plan.md
+
 # AI / LLM assistant artifacts
 AGENTS.md
 CLAUDE.md

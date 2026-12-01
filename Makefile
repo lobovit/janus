@@ -39,6 +39,7 @@ endif
 CLANG_FORMAT ?= clang-format
 CLANG_TIDY   ?= clang-tidy
 PROFILE   ?= debug
+FUZZ_TIME ?= 60
 
 GIT_VERSION := $(shell git describe --tags --always --dirty 2>$(NULL))
 ifeq ($(strip $(GIT_VERSION)),)
@@ -175,7 +176,7 @@ endif
 
 LDLIBS += $(PLATFORM_LIBS)
 
-.PHONY: all debug release asan ubsan tsan coverage test check fuzz-http1 fuzz-json \
+.PHONY: all debug release asan ubsan tsan coverage test check fuzz-http1 fuzz-json fuzz-smoke \
         format format-check lint analyze clean distclean help install uninstall version examples
 
 all: $(BIN)
@@ -230,7 +231,7 @@ else
 	@$(call MKDIR_P,build/fuzz)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=fuzzer,address $(LIB_SRC) $(FUZZ_HTTP1_SRC) \
 		-o build/fuzz/janus_fuzz_http1
-	./build/fuzz/janus_fuzz_http1 -max_total_time=60
+	./build/fuzz/janus_fuzz_http1 -max_total_time=$(FUZZ_TIME)
 endif
 
 fuzz-json:
@@ -240,8 +241,12 @@ else
 	@$(call MKDIR_P,build/fuzz)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=fuzzer,address $(LIB_SRC) $(FUZZ_JSON_SRC) \
 		-o build/fuzz/janus_fuzz_json
-	./build/fuzz/janus_fuzz_json -max_total_time=60
+	./build/fuzz/janus_fuzz_json -max_total_time=$(FUZZ_TIME)
 endif
+
+fuzz-smoke:
+	@$(MAKE) --no-print-directory fuzz-http1 FUZZ_TIME=20
+	@$(MAKE) --no-print-directory fuzz-json FUZZ_TIME=20
 
 PREFIX     ?= /usr/local
 BINDIR     ?= $(PREFIX)/bin
@@ -281,6 +286,7 @@ help:
 	@echo "  analyze        run the Clang static analyzer"
 	@echo "  fuzz-http1     run the HTTP parser libFuzzer harness (POSIX)"
 	@echo "  fuzz-json      run the JSON parser libFuzzer harness (POSIX)"
+	@echo "  fuzz-smoke     run both fuzz harnesses for 20s each"
 	@echo "  install        install $(BIN) into $(BINDIR)"
 	@echo "  clean          remove build/"
 	@echo "  version        print the embedded version"

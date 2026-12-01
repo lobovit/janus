@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-clang:
+    name: Linux / Clang
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang make
+          clang_major="$(clang -dumpversion | cut -d. -f1)"
+          sudo apt-get install -y "libclang-rt-${clang_major}-dev" || sudo apt-get install -y libclang-rt-dev || true
+          python -m pip install --disable-pip-version-check clang-format==22.1.8 clang-tidy==22.1.8
+          scripts="$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
+          echo "CLANG_FORMAT=${scripts}/clang-format" >> "$GITHUB_ENV"
+          echo "CLANG_TIDY=${scripts}/clang-tidy" >> "$GITHUB_ENV"
+          echo "$scripts" >> "$GITHUB_PATH"
+      - name: Show toolchain
+        run: |
+          clang --version
+          clang-format --version
+          clang-tidy --version
+          make --version | head -1
+      - name: Build and test
+        run: make check
+      - name: Static analysis
+        run: make analyze
+      - name: Lint
+        run: make lint
+      - name: Release build
+        run: make release
+      - name: Fuzz smoke
+        run: make fuzz-smoke
+
+  linux-gcc:
+    name: Linux / GCC
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc make
+      - name: Build and test with GCC
+        run: make CC=gcc test
+
+  windows-clang:
+    name: Windows / Clang
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        shell: pwsh
+        run: |
+          choco install llvm make -y --no-progress
+          python -m pip install --disable-pip-version-check clang-format==22.1.8 clang-tidy==22.1.8
+          $scripts = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          "CLANG_FORMAT=$scripts\clang-format.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CLANG_TIDY=$scripts\clang-tidy.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $scripts | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Show toolchain
+        shell: pwsh
+        run: |
+          clang --version
+          clang-format --version
+          make --version
+      - name: Build and test
+        shell: pwsh
+        run: make check
+      - name: Release build
+        shell: pwsh
+        run: make release

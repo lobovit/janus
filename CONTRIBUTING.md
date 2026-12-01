@@ -36,6 +36,11 @@ Profiles live under `build/<profile>/`. The Windows test runner automatically
 adds the LLVM sanitizer runtime directory to `PATH`; the ASan runtime is not
 vendored.
 
+CI runs Linux (Clang and GCC) and Windows (Clang) jobs. The Clang jobs run
+`make check`, `make analyze`, `make lint`, `make release` and a short
+`make fuzz-smoke`; formatting is pinned to clang-format 22.1.8 so every runner
+agrees with the repository style.
+
 ## Source layout
 
 ```text
