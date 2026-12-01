@@ -29,5 +29,6 @@ pre-1.0 convention that breaking changes bump the minor version.
 - Table-driven CLI parsing with per-command help and inline option values.
 - Runtime-configurable HTTP limits, client/upstream/pool timeouts, listener
   backlog and upstream pool sizing via `limits`, `timeouts` and `proxy` blocks.
+- Seed corpora for the HTTP and JSON fuzz targets.
 - Linux and Windows CI, ASan/UBSan coverage, clang-tidy/static analysis and
   libFuzzer smoke targets.

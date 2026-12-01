@@ -142,6 +142,10 @@ static int janus_server_poll(janus_server_poll_entry_t *entries, size_t count, i
                              janus_error_t *error) {
     size_t index;
 
+    if (count == 0) {
+        return 0;
+    }
+
 #if defined(_WIN32)
     WSAPOLLFD *poll_fds;
 

@@ -101,7 +101,8 @@ technical reason.
 
 - Unit tests use the in-tree harness in `tests/janus_test.h`.
 - Security-sensitive tables live in `tests/test_http_hostile.c`.
-- Fuzzing targets are in `tests/fuzz/`.
+- Fuzzing targets are in `tests/fuzz/`; seed corpora live in
+  `tests/fuzz/corpus/` and are copied to `build/fuzz/corpus/` before runs.
 - Every behavior change needs a test that would fail before the change.
 - New parsers or protocol changes must add hostile cases and, where possible,
   extend the fuzz corpus.

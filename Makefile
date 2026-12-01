@@ -258,20 +258,22 @@ fuzz-http1:
 ifeq ($(OS),Windows_NT)
 	@echo "[skip] libFuzzer is not supported by the current Windows target."
 else
-	@$(call MKDIR_P,build/fuzz)
+	@$(call MKDIR_P,build/fuzz/corpus/http)
+	@cp -f tests/fuzz/corpus/http/* build/fuzz/corpus/http/
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=fuzzer,address $(LIB_SRC) $(FUZZ_HTTP1_SRC) \
 		-o build/fuzz/janus_fuzz_http1 $(LDLIBS)
-	./build/fuzz/janus_fuzz_http1 -max_total_time=$(FUZZ_TIME)
+	./build/fuzz/janus_fuzz_http1 build/fuzz/corpus/http -max_total_time=$(FUZZ_TIME)
 endif
 
 fuzz-json:
 ifeq ($(OS),Windows_NT)
 	@echo "[skip] libFuzzer is not supported by the current Windows target."
 else
-	@$(call MKDIR_P,build/fuzz)
+	@$(call MKDIR_P,build/fuzz/corpus/json)
+	@cp -f tests/fuzz/corpus/json/* build/fuzz/corpus/json/
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=fuzzer,address $(LIB_SRC) $(FUZZ_JSON_SRC) \
 		-o build/fuzz/janus_fuzz_json $(LDLIBS)
-	./build/fuzz/janus_fuzz_json -max_total_time=$(FUZZ_TIME)
+	./build/fuzz/janus_fuzz_json build/fuzz/corpus/json -max_total_time=$(FUZZ_TIME)
 endif
 
 fuzz-smoke:

@@ -881,11 +881,41 @@ static int janus_config_parse_bool_field(const janus_json_value_t *object, const
     return 1;
 }
 
+static int janus_config_assign_size(const janus_json_value_t *object, const char *key,
+                                    const char *path, size_t *out, janus_error_t *error) {
+    int64_t parsed = 0;
+    int result = janus_config_parse_int_field(object, key, path, 1, INT64_MAX, &parsed, error);
+
+    if (result < 0) {
+        return -1;
+    }
+    if (result > 0) {
+        if ((uint64_t)parsed > (uint64_t)SIZE_MAX) {
+            return janus_config_fail(error, -EINVAL, "%s.%s is too large", path, key);
+        }
+        *out = (size_t)parsed;
+    }
+    return 0;
+}
+
+static int janus_config_assign_u32(const janus_json_value_t *object, const char *key,
+                                   const char *path, int64_t min_value, int64_t max_value,
+                                   uint32_t *out, janus_error_t *error) {
+    int64_t parsed = 0;
+    int result =
+        janus_config_parse_int_field(object, key, path, min_value, max_value, &parsed, error);
+
+    if (result < 0) {
+        return -1;
+    }
+    if (result > 0) {
+        *out = (uint32_t)parsed;
+    }
+    return 0;
+}
+
 static int janus_config_parse_limits(const janus_json_value_t *value, const char *path,
                                      janus_http_limits_t *out, janus_error_t *error) {
-    int64_t parsed = 0;
-    int result;
-
     if (value->type != JANUS_JSON_OBJECT) {
         return janus_config_fail(error, -EINVAL, "%s must be an object", path);
     }
@@ -894,40 +924,31 @@ static int janus_config_parse_limits(const janus_json_value_t *value, const char
                                 error) != 0) {
         return -1;
     }
-
-#define JANUS_PARSE_SIZE(field)                                                                    \
-    do {                                                                                           \
-        result = janus_config_parse_int_field(value, #field, path, 1, INT64_MAX, &parsed, error);  \
-        if (result < 0) {                                                                          \
-            return -1;                                                                             \
-        }                                                                                          \
-        if (result > 0) {                                                                          \
-            if ((uint64_t)parsed > (uint64_t)SIZE_MAX) {                                           \
-                return janus_config_fail(error, -EINVAL, "%s.%s is too large", path, #field);      \
-            }                                                                                      \
-            out->field = (size_t)parsed;                                                           \
-        }                                                                                          \
-    } while (0)
-
-    JANUS_PARSE_SIZE(max_request_line);
-    JANUS_PARSE_SIZE(max_uri_length);
-    JANUS_PARSE_SIZE(max_header_line);
-    JANUS_PARSE_SIZE(max_header_bytes);
-    JANUS_PARSE_SIZE(max_header_count);
-    JANUS_PARSE_SIZE(max_method_length);
-    JANUS_PARSE_SIZE(max_host_length);
-    JANUS_PARSE_SIZE(max_body_bytes);
-    JANUS_PARSE_SIZE(max_chunk_line);
-    JANUS_PARSE_SIZE(max_trailer_bytes);
-    JANUS_PARSE_SIZE(max_trailer_count);
-#undef JANUS_PARSE_SIZE
-
-    if (janus_config_parse_bool_field(value, "allow_underscore_headers", path,
-                                      &out->allow_underscore_headers, error) < 0) {
+    if (janus_config_assign_size(value, "max_request_line", path, &out->max_request_line, error) <
+            0 ||
+        janus_config_assign_size(value, "max_uri_length", path, &out->max_uri_length, error) < 0 ||
+        janus_config_assign_size(value, "max_header_line", path, &out->max_header_line, error) <
+            0 ||
+        janus_config_assign_size(value, "max_header_bytes", path, &out->max_header_bytes, error) <
+            0 ||
+        janus_config_assign_size(value, "max_header_count", path, &out->max_header_count, error) <
+            0 ||
+        janus_config_assign_size(value, "max_method_length", path, &out->max_method_length, error) <
+            0 ||
+        janus_config_assign_size(value, "max_host_length", path, &out->max_host_length, error) <
+            0 ||
+        janus_config_assign_size(value, "max_body_bytes", path, &out->max_body_bytes, error) < 0 ||
+        janus_config_assign_size(value, "max_chunk_line", path, &out->max_chunk_line, error) < 0 ||
+        janus_config_assign_size(value, "max_trailer_bytes", path, &out->max_trailer_bytes, error) <
+            0 ||
+        janus_config_assign_size(value, "max_trailer_count", path, &out->max_trailer_count, error) <
+            0) {
         return -1;
     }
-    if (janus_config_parse_bool_field(value, "merge_slashes", path, &out->merge_slashes, error) <
-        0) {
+    if (janus_config_parse_bool_field(value, "allow_underscore_headers", path,
+                                      &out->allow_underscore_headers, error) < 0 ||
+        janus_config_parse_bool_field(value, "merge_slashes", path, &out->merge_slashes, error) <
+            0) {
         return -1;
     }
     return 0;
@@ -935,9 +956,6 @@ static int janus_config_parse_limits(const janus_json_value_t *value, const char
 
 static int janus_config_parse_timeouts(const janus_json_value_t *value, const char *path,
                                        janus_timeout_config_t *out, janus_error_t *error) {
-    int64_t parsed = 0;
-    int result;
-
     if (value->type != JANUS_JSON_OBJECT) {
         return janus_config_fail(error, -EINVAL, "%s must be an object", path);
     }
@@ -946,33 +964,23 @@ static int janus_config_parse_timeouts(const janus_json_value_t *value, const ch
                                 error) != 0) {
         return -1;
     }
-
-#define JANUS_PARSE_U32(field, min_value, max_value)                                               \
-    do {                                                                                           \
-        result = janus_config_parse_int_field(value, #field, path, min_value, max_value, &parsed,  \
-                                              error);                                              \
-        if (result < 0) {                                                                          \
-            return -1;                                                                             \
-        }                                                                                          \
-        if (result > 0) {                                                                          \
-            out->field = (uint32_t)parsed;                                                         \
-        }                                                                                          \
-    } while (0)
-
-    JANUS_PARSE_U32(client_idle_ms, 100, 3600000);
-    JANUS_PARSE_U32(upstream_connect_ms, 100, 60000);
-    JANUS_PARSE_U32(upstream_io_ms, 100, 600000);
-    JANUS_PARSE_U32(pool_idle_ms, 100, 3600000);
-    JANUS_PARSE_U32(poll_interval_ms, 10, 5000);
-#undef JANUS_PARSE_U32
+    if (janus_config_assign_u32(value, "client_idle_ms", path, 100, 3600000, &out->client_idle_ms,
+                                error) < 0 ||
+        janus_config_assign_u32(value, "upstream_connect_ms", path, 100, 60000,
+                                &out->upstream_connect_ms, error) < 0 ||
+        janus_config_assign_u32(value, "upstream_io_ms", path, 100, 600000, &out->upstream_io_ms,
+                                error) < 0 ||
+        janus_config_assign_u32(value, "pool_idle_ms", path, 100, 3600000, &out->pool_idle_ms,
+                                error) < 0 ||
+        janus_config_assign_u32(value, "poll_interval_ms", path, 10, 5000, &out->poll_interval_ms,
+                                error) < 0) {
+        return -1;
+    }
     return 0;
 }
 
 static int janus_config_parse_proxy(const janus_json_value_t *value, const char *path,
                                     janus_proxy_config_t *out, janus_error_t *error) {
-    int64_t parsed = 0;
-    int result;
-
     if (value->type != JANUS_JSON_OBJECT) {
         return janus_config_fail(error, -EINVAL, "%s must be an object", path);
     }
@@ -981,24 +989,15 @@ static int janus_config_parse_proxy(const janus_json_value_t *value, const char 
                                 error) != 0) {
         return -1;
     }
-
-#define JANUS_PARSE_U32(field, min_value, max_value)                                               \
-    do {                                                                                           \
-        result = janus_config_parse_int_field(value, #field, path, min_value, max_value, &parsed,  \
-                                              error);                                              \
-        if (result < 0) {                                                                          \
-            return -1;                                                                             \
-        }                                                                                          \
-        if (result > 0) {                                                                          \
-            out->field = (uint32_t)parsed;                                                         \
-        }                                                                                          \
-    } while (0)
-
-    JANUS_PARSE_U32(backlog, 1, 65535);
-    JANUS_PARSE_U32(max_idle_per_upstream, 0, 1024);
-    JANUS_PARSE_U32(max_idle_total, 0, 65536);
-    JANUS_PARSE_U32(max_upstream_header_bytes, 1024, 1048576);
-#undef JANUS_PARSE_U32
+    if (janus_config_assign_u32(value, "backlog", path, 1, 65535, &out->backlog, error) < 0 ||
+        janus_config_assign_u32(value, "max_idle_per_upstream", path, 0, 1024,
+                                &out->max_idle_per_upstream, error) < 0 ||
+        janus_config_assign_u32(value, "max_idle_total", path, 0, 65536, &out->max_idle_total,
+                                error) < 0 ||
+        janus_config_assign_u32(value, "max_upstream_header_bytes", path, 1024, 1048576,
+                                &out->max_upstream_header_bytes, error) < 0) {
+        return -1;
+    }
     return 0;
 }
 void janus_config_init(janus_config_t *config, janus_pool_t *pool) {

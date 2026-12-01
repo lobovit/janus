@@ -579,7 +579,9 @@ int janus_net_wait_connected(janus_socket_t fd, uint32_t timeout_ms, janus_error
         descriptor.fd = (SOCKET)fd;
         descriptor.events = POLLWRNORM;
         descriptor.revents = 0;
-        result = WSAPoll(&descriptor, 1, (int)timeout_ms);
+        do {
+            result = WSAPoll(&descriptor, 1, (int)timeout_ms);
+        } while (result == SOCKET_ERROR && WSAGetLastError() == WSAEINTR);
         if (result == 0) {
             JANUS_ERROR_SET(err, -ETIMEDOUT, "connect timed out");
             return -ETIMEDOUT;
@@ -606,7 +608,9 @@ int janus_net_wait_connected(janus_socket_t fd, uint32_t timeout_ms, janus_error
         descriptor.fd = fd;
         descriptor.events = POLLOUT;
         descriptor.revents = 0;
-        result = poll(&descriptor, 1, (int)timeout_ms);
+        do {
+            result = poll(&descriptor, 1, (int)timeout_ms);
+        } while (result < 0 && errno == EINTR);
         if (result == 0) {
             JANUS_ERROR_SET(err, -ETIMEDOUT, "connect timed out");
             return -ETIMEDOUT;
@@ -707,7 +711,9 @@ bool janus_net_idle_connection_usable(janus_socket_t fd) {
         descriptor.fd = (SOCKET)fd;
         descriptor.events = POLLRDNORM;
         descriptor.revents = 0;
-        result = WSAPoll(&descriptor, 1, 0);
+        do {
+            result = WSAPoll(&descriptor, 1, 0);
+        } while (result == SOCKET_ERROR && WSAGetLastError() == WSAEINTR);
         if (result <= 0) {
             return result == 0;
         }
@@ -734,7 +740,9 @@ bool janus_net_idle_connection_usable(janus_socket_t fd) {
         descriptor.fd = fd;
         descriptor.events = POLLIN;
         descriptor.revents = 0;
-        ready = poll(&descriptor, 1, 0);
+        do {
+            ready = poll(&descriptor, 1, 0);
+        } while (ready < 0 && errno == EINTR);
         if (ready <= 0) {
             return ready == 0;
         }

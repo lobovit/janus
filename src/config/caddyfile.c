@@ -1058,75 +1058,84 @@ static int janus_caddy_parse_global(janus_caddy_parser_t *parser, char *admin, s
     }
 }
 
+static int janus_caddy_append_size(janus_caddy_parser_t *parser, const char *key, size_t value,
+                                   bool first) {
+    if ((!first && janus_caddy_append(parser, ",", 1) != 0) ||
+        janus_caddy_appendf(parser, "\"%s\":%zu", key, value) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static int janus_caddy_append_u32(janus_caddy_parser_t *parser, const char *key, uint32_t value,
+                                  bool first) {
+    if ((!first && janus_caddy_append(parser, ",", 1) != 0) ||
+        janus_caddy_appendf(parser, "\"%s\":%u", key, value) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static int janus_caddy_append_bool(janus_caddy_parser_t *parser, const char *key, bool value,
+                                   bool first) {
+    const char *text = value ? "true" : "false";
+
+    if ((!first && janus_caddy_append(parser, ",", 1) != 0) ||
+        janus_caddy_appendf(parser, "\"%s\":", key) != 0 ||
+        janus_caddy_append(parser, text, value ? 4u : 5u) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
 static int janus_caddy_write_runtime_settings(janus_caddy_parser_t *parser,
                                               const janus_config_t *settings) {
-    if (janus_caddy_append(parser, "\"limits\":{\"max_request_line\":",
-                           sizeof("\"limits\":{\"max_request_line\":") - 1u) != 0 ||
-        janus_caddy_appendf(parser, "%zu", settings->limits.max_request_line) != 0 ||
-        janus_caddy_append(parser, ",\"max_uri_length\":", sizeof(",\"max_uri_length\":") - 1u) !=
+    if (janus_caddy_append(parser, "\"limits\":{", sizeof("\"limits\":{") - 1u) != 0 ||
+        janus_caddy_append_size(parser, "max_request_line", settings->limits.max_request_line,
+                                true) != 0 ||
+        janus_caddy_append_size(parser, "max_uri_length", settings->limits.max_uri_length, false) !=
             0 ||
-        janus_caddy_appendf(parser, "%zu", settings->limits.max_uri_length) != 0 ||
-        janus_caddy_append(parser, ",\"max_header_line\":", sizeof(",\"max_header_line\":") - 1u) !=
+        janus_caddy_append_size(parser, "max_header_line", settings->limits.max_header_line,
+                                false) != 0 ||
+        janus_caddy_append_size(parser, "max_header_bytes", settings->limits.max_header_bytes,
+                                false) != 0 ||
+        janus_caddy_append_size(parser, "max_header_count", settings->limits.max_header_count,
+                                false) != 0 ||
+        janus_caddy_append_size(parser, "max_method_length", settings->limits.max_method_length,
+                                false) != 0 ||
+        janus_caddy_append_size(parser, "max_host_length", settings->limits.max_host_length,
+                                false) != 0 ||
+        janus_caddy_append_size(parser, "max_body_bytes", settings->limits.max_body_bytes, false) !=
             0 ||
-        janus_caddy_appendf(parser, "%zu", settings->limits.max_header_line) != 0 ||
-        janus_caddy_append(parser,
-                           ",\"max_header_bytes\":", sizeof(",\"max_header_bytes\":") - 1u) != 0 ||
-        janus_caddy_appendf(parser, "%zu", settings->limits.max_header_bytes) != 0 ||
-        janus_caddy_append(parser,
-                           ",\"max_header_count\":", sizeof(",\"max_header_count\":") - 1u) != 0 ||
-        janus_caddy_appendf(parser, "%zu", settings->limits.max_header_count) != 0 ||
-        janus_caddy_append(
-            parser, ",\"max_method_length\":", sizeof(",\"max_method_length\":") - 1u) != 0 ||
-        janus_caddy_appendf(parser, "%zu", settings->limits.max_method_length) != 0 ||
-        janus_caddy_append(parser, ",\"max_host_length\":", sizeof(",\"max_host_length\":") - 1u) !=
+        janus_caddy_append_size(parser, "max_chunk_line", settings->limits.max_chunk_line, false) !=
             0 ||
-        janus_caddy_appendf(parser, "%zu", settings->limits.max_host_length) != 0 ||
-        janus_caddy_append(parser, ",\"max_body_bytes\":", sizeof(",\"max_body_bytes\":") - 1u) !=
+        janus_caddy_append_size(parser, "max_trailer_bytes", settings->limits.max_trailer_bytes,
+                                false) != 0 ||
+        janus_caddy_append_size(parser, "max_trailer_count", settings->limits.max_trailer_count,
+                                false) != 0 ||
+        janus_caddy_append_bool(parser, "allow_underscore_headers",
+                                settings->limits.allow_underscore_headers, false) != 0 ||
+        janus_caddy_append_bool(parser, "merge_slashes", settings->limits.merge_slashes, false) !=
             0 ||
-        janus_caddy_appendf(parser, "%zu", settings->limits.max_body_bytes) != 0 ||
-        janus_caddy_append(parser, ",\"max_chunk_line\":", sizeof(",\"max_chunk_line\":") - 1u) !=
+        janus_caddy_append(parser, "},\"timeouts\":{", sizeof("},\"timeouts\":{") - 1u) != 0 ||
+        janus_caddy_append_u32(parser, "client_idle_ms", settings->timeouts.client_idle_ms, true) !=
             0 ||
-        janus_caddy_appendf(parser, "%zu", settings->limits.max_chunk_line) != 0 ||
-        janus_caddy_append(
-            parser, ",\"max_trailer_bytes\":", sizeof(",\"max_trailer_bytes\":") - 1u) != 0 ||
-        janus_caddy_appendf(parser, "%zu", settings->limits.max_trailer_bytes) != 0 ||
-        janus_caddy_append(
-            parser, ",\"max_trailer_count\":", sizeof(",\"max_trailer_count\":") - 1u) != 0 ||
-        janus_caddy_appendf(parser, "%zu", settings->limits.max_trailer_count) != 0 ||
-        janus_caddy_append(parser, ",\"allow_underscore_headers\":",
-                           sizeof(",\"allow_underscore_headers\":") - 1u) != 0 ||
-        janus_caddy_append(parser, settings->limits.allow_underscore_headers ? "true" : "false",
-                           settings->limits.allow_underscore_headers ? 4u : 5u) != 0 ||
-        janus_caddy_append(parser, ",\"merge_slashes\":", sizeof(",\"merge_slashes\":") - 1u) !=
+        janus_caddy_append_u32(parser, "upstream_connect_ms",
+                               settings->timeouts.upstream_connect_ms, false) != 0 ||
+        janus_caddy_append_u32(parser, "upstream_io_ms", settings->timeouts.upstream_io_ms,
+                               false) != 0 ||
+        janus_caddy_append_u32(parser, "pool_idle_ms", settings->timeouts.pool_idle_ms, false) !=
             0 ||
-        janus_caddy_append(parser, settings->limits.merge_slashes ? "true" : "false",
-                           settings->limits.merge_slashes ? 4u : 5u) != 0 ||
-        janus_caddy_append(parser, "},\"timeouts\":{\"client_idle_ms\":",
-                           sizeof("},\"timeouts\":{\"client_idle_ms\":") - 1u) != 0 ||
-        janus_caddy_appendf(parser, "%u", settings->timeouts.client_idle_ms) != 0 ||
-        janus_caddy_append(
-            parser, ",\"upstream_connect_ms\":", sizeof(",\"upstream_connect_ms\":") - 1u) != 0 ||
-        janus_caddy_appendf(parser, "%u", settings->timeouts.upstream_connect_ms) != 0 ||
-        janus_caddy_append(parser, ",\"upstream_io_ms\":", sizeof(",\"upstream_io_ms\":") - 1u) !=
+        janus_caddy_append_u32(parser, "poll_interval_ms", settings->timeouts.poll_interval_ms,
+                               false) != 0 ||
+        janus_caddy_append(parser, "},\"proxy\":{", sizeof("},\"proxy\":{") - 1u) != 0 ||
+        janus_caddy_append_u32(parser, "backlog", settings->proxy.backlog, true) != 0 ||
+        janus_caddy_append_u32(parser, "max_idle_per_upstream",
+                               settings->proxy.max_idle_per_upstream, false) != 0 ||
+        janus_caddy_append_u32(parser, "max_idle_total", settings->proxy.max_idle_total, false) !=
             0 ||
-        janus_caddy_appendf(parser, "%u", settings->timeouts.upstream_io_ms) != 0 ||
-        janus_caddy_append(parser, ",\"pool_idle_ms\":", sizeof(",\"pool_idle_ms\":") - 1u) != 0 ||
-        janus_caddy_appendf(parser, "%u", settings->timeouts.pool_idle_ms) != 0 ||
-        janus_caddy_append(parser,
-                           ",\"poll_interval_ms\":", sizeof(",\"poll_interval_ms\":") - 1u) != 0 ||
-        janus_caddy_appendf(parser, "%u", settings->timeouts.poll_interval_ms) != 0 ||
-        janus_caddy_append(
-            parser, "},\"proxy\":{\"backlog\":", sizeof("},\"proxy\":{\"backlog\":") - 1u) != 0 ||
-        janus_caddy_appendf(parser, "%u", settings->proxy.backlog) != 0 ||
-        janus_caddy_append(parser, ",\"max_idle_per_upstream\":",
-                           sizeof(",\"max_idle_per_upstream\":") - 1u) != 0 ||
-        janus_caddy_appendf(parser, "%u", settings->proxy.max_idle_per_upstream) != 0 ||
-        janus_caddy_append(parser, ",\"max_idle_total\":", sizeof(",\"max_idle_total\":") - 1u) !=
-            0 ||
-        janus_caddy_appendf(parser, "%u", settings->proxy.max_idle_total) != 0 ||
-        janus_caddy_append(parser, ",\"max_upstream_header_bytes\":",
-                           sizeof(",\"max_upstream_header_bytes\":") - 1u) != 0 ||
-        janus_caddy_appendf(parser, "%u", settings->proxy.max_upstream_header_bytes) != 0 ||
+        janus_caddy_append_u32(parser, "max_upstream_header_bytes",
+                               settings->proxy.max_upstream_header_bytes, false) != 0 ||
         janus_caddy_append(parser, "},", sizeof("},") - 1u) != 0) {
         return -1;
     }
