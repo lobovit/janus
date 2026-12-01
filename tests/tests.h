@@ -77,5 +77,7 @@ int test_connection_reverse_proxy_failure(void);
 int test_connection_reverse_proxy_success(void);
 int test_connection_reverse_proxy_chunked(void);
 int test_connection_reverse_proxy_keep_alive(void);
+int test_connection_reverse_proxy_pool(void);
+int test_connection_reverse_proxy_retry(void);
 
 #endif /* JANUS_TESTS_TESTS_H */

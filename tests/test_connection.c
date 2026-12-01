@@ -6,6 +6,7 @@
 #include "janus/core/buffer.h"
 #include "janus/core/mem_pool.h"
 #include "janus/http/connection.h"
+#include "janus/http/proxy.h"
 #include "janus/http/router.h"
 #include "janus/platform/io.h"
 #include "janus/platform/net.h"
@@ -279,6 +280,7 @@ int test_connection_body_and_errors(void) {
 }
 
 int test_connection_reverse_proxy_failure(void) {
+    janus_http_proxy_shutdown();
     static const char request[] =
         "GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
     janus_pool_t *pool = janus_pool_create(0);
@@ -325,7 +327,13 @@ typedef struct jt_mock_upstream {
     janus_socket_t listener;
     const char *response;
     size_t response_len;
+    const char *retry_response;
+    size_t retry_response_len;
     int connections;
+    int requests_per_connection;
+    int close_first;
+    int connections_served;
+    int requests_served;
 #if defined(_WIN32)
     HANDLE thread;
 #else
@@ -362,6 +370,7 @@ static void *jt_mock_upstream_thread(void *argument)
     size_t response_len =
         mock->response != NULL ? mock->response_len : sizeof(default_response) - 1u;
     int total_connections = mock->connections > 0 ? mock->connections : 1;
+    int per_connection = mock->requests_per_connection > 0 ? mock->requests_per_connection : 1;
     int connection_index;
 
     for (connection_index = 0; connection_index < total_connections; connection_index++) {
@@ -369,15 +378,43 @@ static void *jt_mock_upstream_thread(void *argument)
         char peer[64];
         size_t bytes_read = 0;
         janus_io_t io;
+        int request_index;
 
         if (janus_net_accept(mock->listener, &accepted, peer, sizeof(peer), NULL) != 0) {
             break;
         }
+        mock->connections_served++;
+        if (total_connections == 1) {
+            janus_net_close(mock->listener);
+            mock->listener = JANUS_INVALID_SOCKET;
+        }
         (void)janus_net_set_recv_timeout(accepted, 5000);
         (void)janus_net_set_send_timeout(accepted, 5000);
         janus_io_init(&io, accepted);
-        (void)janus_io_read(&io, scratch, sizeof(scratch), &bytes_read);
-        (void)jt_mock_write_all(&io, response, response_len);
+
+        if (mock->close_first && connection_index == 0) {
+            (void)janus_io_read(&io, scratch, sizeof(scratch), &bytes_read);
+            janus_net_close(accepted);
+            continue;
+        }
+
+        for (request_index = 0; request_index < per_connection; request_index++) {
+            const char *current_response = response;
+            size_t current_response_len = response_len;
+
+            bytes_read = 0;
+            if (janus_io_read(&io, scratch, sizeof(scratch), &bytes_read) != 0 || bytes_read == 0) {
+                break;
+            }
+            if (connection_index > 0 && mock->retry_response != NULL) {
+                current_response = mock->retry_response;
+                current_response_len = mock->retry_response_len;
+            }
+            if (jt_mock_write_all(&io, current_response, current_response_len) != 0) {
+                break;
+            }
+            mock->requests_served++;
+        }
         janus_net_close(accepted);
     }
 
@@ -410,6 +447,7 @@ static void jt_mock_upstream_join(jt_mock_upstream_t *mock) {
 }
 
 int test_connection_reverse_proxy_success(void) {
+    janus_http_proxy_shutdown();
     static const char request[] =
         "GET /api/x HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
     static const char mock_response[] =
@@ -486,6 +524,7 @@ int test_connection_reverse_proxy_success(void) {
 }
 
 int test_connection_reverse_proxy_chunked(void) {
+    janus_http_proxy_shutdown();
     static const char request[] =
         "GET /api/chunked HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
     static const char mock_response[] =
@@ -562,6 +601,7 @@ int test_connection_reverse_proxy_chunked(void) {
 }
 
 int test_connection_reverse_proxy_keep_alive(void) {
+    janus_http_proxy_shutdown();
     static const char requests[] =
         "GET /one HTTP/1.1\r\nHost: example.com\r\n\r\n"
         "GET /two HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
@@ -640,5 +680,171 @@ int test_connection_reverse_proxy_keep_alive(void) {
     janus_net_close(mock.listener);
     jt_connection_pair_close(&pair);
     janus_pool_destroy(pool);
+    return 0;
+}
+
+int test_connection_reverse_proxy_pool(void) {
+    janus_http_proxy_shutdown();
+    static const char request[] =
+        "GET /pool HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
+    static const char mock_response[] = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nupstream ok";
+    janus_pool_t *pool = janus_pool_create(0);
+    janus_upstream_config_t upstream;
+    janus_handler_config_t handler;
+    janus_route_config_t route;
+    janus_server_config_t server;
+    janus_router_t *router;
+    janus_error_t error;
+    jt_mock_upstream_t mock;
+    char address[64];
+    uint16_t upstream_port = 0;
+    int iteration;
+
+    JT_ASSERT_NOT_NULL(pool);
+    memset(&mock, 0, sizeof(mock));
+    mock.listener = JANUS_INVALID_SOCKET;
+    mock.response = mock_response;
+    mock.response_len = sizeof(mock_response) - 1u;
+    mock.connections = 1;
+    mock.requests_per_connection = 2;
+
+    janus_error_clear(&error);
+    JT_ASSERT_EQ_I64(janus_net_init(), 0);
+    JT_ASSERT_EQ_I64(janus_net_listen("127.0.0.1", 0, 4, &mock.listener, &error), 0);
+    JT_ASSERT_EQ_I64(janus_net_local_port(mock.listener, &upstream_port, &error), 0);
+
+    (void)snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned int)upstream_port);
+    memset(&upstream, 0, sizeof(upstream));
+    upstream.address = address;
+    upstream.address_len = strlen(address);
+    upstream.host = "127.0.0.1";
+    upstream.host_len = 9;
+    upstream.port = upstream_port;
+    upstream.weight = 1;
+    upstream.max_fails = 3;
+    upstream.fail_timeout_ms = 10000;
+
+    memset(&handler, 0, sizeof(handler));
+    handler.type = JANUS_HANDLER_REVERSE_PROXY;
+    handler.as.reverse_proxy.upstreams = &upstream;
+    handler.as.reverse_proxy.upstream_count = 1;
+    handler.as.reverse_proxy.lb_policy = JANUS_LB_ROUND_ROBIN;
+    memset(&route, 0, sizeof(route));
+    route.handlers = &handler;
+    route.handler_count = 1;
+    memset(&server, 0, sizeof(server));
+    server.routes = &route;
+    server.route_count = 1;
+
+    router = janus_router_create(pool, &server, &error);
+    JT_ASSERT_NOT_NULL(router);
+    JT_ASSERT_EQ_I64(jt_mock_upstream_start(&mock), 0);
+
+    for (iteration = 0; iteration < 2; iteration++) {
+        jt_connection_pair_t pair;
+        janus_buffer_t response;
+
+        JT_ASSERT_EQ_I64(jt_connection_pair_open(&pair), 0);
+        JT_ASSERT_EQ_I64(jt_connection_write(&pair.client_io, request), 0);
+        JT_ASSERT_EQ_I64(janus_http_connection_serve(&server, router, &pair.server_io, pair.peer,
+                                                     NULL, NULL, &error),
+                         0);
+        (void)janus_net_shutdown_write(pair.server);
+        JT_ASSERT_EQ_I64(janus_buffer_init(&response, 0), 0);
+        JT_ASSERT_EQ_I64(jt_connection_read_all(&pair.client_io, &response), 0);
+        JT_ASSERT(jt_connection_buffer_contains(&response, "HTTP/1.1 200 OK\r\n"));
+        JT_ASSERT(jt_connection_buffer_contains(&response, "upstream ok"));
+        janus_buffer_free(&response);
+        jt_connection_pair_close(&pair);
+    }
+
+    jt_mock_upstream_join(&mock);
+    JT_ASSERT_EQ_I64(mock.connections_served, 1);
+    JT_ASSERT_EQ_I64(mock.requests_served, 2);
+    janus_net_close(mock.listener);
+    janus_pool_destroy(pool);
+    janus_http_proxy_shutdown();
+    return 0;
+}
+
+int test_connection_reverse_proxy_retry(void) {
+    janus_http_proxy_shutdown();
+    static const char request[] =
+        "GET /retry HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
+    static const char ok_response[] =
+        "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nupstream ok";
+    janus_pool_t *pool = janus_pool_create(0);
+    janus_upstream_config_t upstream;
+    janus_handler_config_t handler;
+    janus_route_config_t route;
+    janus_server_config_t server;
+    janus_router_t *router;
+    janus_error_t error;
+    jt_connection_pair_t pair;
+    jt_mock_upstream_t mock;
+    janus_buffer_t response;
+    char address[64];
+    uint16_t upstream_port = 0;
+
+    JT_ASSERT_NOT_NULL(pool);
+    memset(&mock, 0, sizeof(mock));
+    mock.listener = JANUS_INVALID_SOCKET;
+    mock.retry_response = ok_response;
+    mock.retry_response_len = sizeof(ok_response) - 1u;
+    mock.connections = 2;
+    mock.requests_per_connection = 1;
+    mock.close_first = 1;
+
+    janus_error_clear(&error);
+    JT_ASSERT_EQ_I64(jt_connection_pair_open(&pair), 0);
+    JT_ASSERT_EQ_I64(janus_net_listen("127.0.0.1", 0, 4, &mock.listener, &error), 0);
+    JT_ASSERT_EQ_I64(janus_net_local_port(mock.listener, &upstream_port, &error), 0);
+
+    (void)snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned int)upstream_port);
+    memset(&upstream, 0, sizeof(upstream));
+    upstream.address = address;
+    upstream.address_len = strlen(address);
+    upstream.host = "127.0.0.1";
+    upstream.host_len = 9;
+    upstream.port = upstream_port;
+    upstream.weight = 1;
+    upstream.max_fails = 3;
+    upstream.fail_timeout_ms = 10000;
+
+    memset(&handler, 0, sizeof(handler));
+    handler.type = JANUS_HANDLER_REVERSE_PROXY;
+    handler.as.reverse_proxy.upstreams = &upstream;
+    handler.as.reverse_proxy.upstream_count = 1;
+    handler.as.reverse_proxy.lb_policy = JANUS_LB_ROUND_ROBIN;
+    handler.as.reverse_proxy.retries = 1;
+    memset(&route, 0, sizeof(route));
+    route.handlers = &handler;
+    route.handler_count = 1;
+    memset(&server, 0, sizeof(server));
+    server.routes = &route;
+    server.route_count = 1;
+
+    router = janus_router_create(pool, &server, &error);
+    JT_ASSERT_NOT_NULL(router);
+    JT_ASSERT_EQ_I64(jt_mock_upstream_start(&mock), 0);
+    JT_ASSERT_EQ_I64(jt_connection_write(&pair.client_io, request), 0);
+    JT_ASSERT_EQ_I64(janus_http_connection_serve(&server, router, &pair.server_io, pair.peer, NULL,
+                                                 NULL, &error),
+                     0);
+
+    (void)janus_net_shutdown_write(pair.server);
+    JT_ASSERT_EQ_I64(janus_buffer_init(&response, 0), 0);
+    JT_ASSERT_EQ_I64(jt_connection_read_all(&pair.client_io, &response), 0);
+    JT_ASSERT(jt_connection_buffer_contains(&response, "HTTP/1.1 200 OK\r\n"));
+    JT_ASSERT(jt_connection_buffer_contains(&response, "upstream ok"));
+    janus_buffer_free(&response);
+
+    jt_mock_upstream_join(&mock);
+    JT_ASSERT_EQ_I64(mock.connections_served, 2);
+    JT_ASSERT_EQ_I64(mock.requests_served, 1);
+    janus_net_close(mock.listener);
+    jt_connection_pair_close(&pair);
+    janus_pool_destroy(pool);
+    janus_http_proxy_shutdown();
     return 0;
 }

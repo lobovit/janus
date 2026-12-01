@@ -34,6 +34,8 @@ typedef struct janus_upstream_config {
     size_t host_len;
     uint16_t port;
     uint32_t weight;
+    uint32_t max_fails;
+    uint32_t fail_timeout_ms;
 } janus_upstream_config_t;
 
 typedef struct janus_respond_config {
@@ -46,6 +48,7 @@ typedef struct janus_reverse_proxy_config {
     janus_upstream_config_t *upstreams;
     size_t upstream_count;
     janus_lb_policy_t lb_policy;
+    uint32_t retries;
 } janus_reverse_proxy_config_t;
 
 typedef enum janus_handler_type {

@@ -12,6 +12,7 @@
 # Overrides: CC, CFLAGS, CPPFLAGS, LDFLAGS, LDLIBS, PROFILE, WERROR=0.
 
 ifeq ($(OS),Windows_NT)
+  SHELL               := cmd.exe
   EXE                 := .exe
   NULL                := NUL
   to_win               = $(subst /,\,$(1))

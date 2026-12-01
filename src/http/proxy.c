@@ -3,8 +3,10 @@
 #include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "janus/core/deadline.h"
 #include "janus/http/body.h"
 #include "janus/http/headers.h"
 #include "janus/http/limits.h"
@@ -16,9 +18,13 @@ enum {
     JANUS_PROXY_MAX_HEADER_BYTES = 65536,
     JANUS_PROXY_READ_CHUNK = 8192,
     JANUS_PROXY_IO_TIMEOUT_MS = 30000,
+    JANUS_PROXY_MAX_IDLE_PER_UPSTREAM = 16,
+    JANUS_PROXY_MAX_IDLE_TOTAL = 128,
+    JANUS_PROXY_IDLE_TIMEOUT_MS = 30000,
 };
 
 static atomic_uint janus_proxy_round_robin;
+static atomic_flag janus_proxy_lock = ATOMIC_FLAG_INIT;
 
 typedef struct janus_proxy_response_meta {
     int status;
@@ -27,7 +33,219 @@ typedef struct janus_proxy_response_meta {
     bool has_content_length;
     uint64_t content_length;
     bool chunked;
+    bool keep_alive;
 } janus_proxy_response_meta_t;
+
+typedef struct janus_proxy_pool_entry {
+    janus_socket_t fd;
+    const janus_upstream_config_t *upstream;
+    uint64_t last_used_ns;
+    struct janus_proxy_pool_entry *next;
+} janus_proxy_pool_entry_t;
+
+typedef struct janus_proxy_health_entry {
+    const janus_upstream_config_t *upstream;
+    uint32_t failures;
+    uint64_t down_until_ns;
+    struct janus_proxy_health_entry *next;
+} janus_proxy_health_entry_t;
+
+static janus_proxy_pool_entry_t *janus_proxy_pool;
+static size_t janus_proxy_pool_count;
+static janus_proxy_health_entry_t *janus_proxy_health;
+
+static void janus_proxy_lock_acquire(void) {
+    while (atomic_flag_test_and_set_explicit(&janus_proxy_lock, memory_order_acquire)) {
+    }
+}
+
+static void janus_proxy_lock_release(void) {
+    atomic_flag_clear_explicit(&janus_proxy_lock, memory_order_release);
+}
+
+static janus_proxy_health_entry_t *
+janus_proxy_health_find(const janus_upstream_config_t *upstream) {
+    janus_proxy_health_entry_t *entry;
+
+    for (entry = janus_proxy_health; entry != NULL; entry = entry->next) {
+        if (entry->upstream == upstream) {
+            return entry;
+        }
+    }
+    return NULL;
+}
+
+static bool janus_proxy_health_available(const janus_upstream_config_t *upstream) {
+    janus_proxy_health_entry_t *entry;
+    uint64_t now;
+    bool available = true;
+
+    if (upstream->max_fails == 0) {
+        return true;
+    }
+
+    now = janus_monotonic_ns();
+    janus_proxy_lock_acquire();
+    entry = janus_proxy_health_find(upstream);
+    if (entry != NULL && entry->down_until_ns != 0) {
+        if (now < entry->down_until_ns) {
+            available = false;
+        } else {
+            entry->failures = 0;
+            entry->down_until_ns = 0;
+        }
+    }
+    janus_proxy_lock_release();
+    return available;
+}
+
+static void janus_proxy_health_record(const janus_upstream_config_t *upstream, bool success) {
+    janus_proxy_health_entry_t *entry;
+    uint64_t now;
+
+    if (upstream->max_fails == 0 && !success) {
+        return;
+    }
+
+    now = janus_monotonic_ns();
+    janus_proxy_lock_acquire();
+    entry = janus_proxy_health_find(upstream);
+    if (entry == NULL) {
+        entry = (janus_proxy_health_entry_t *)calloc(1, sizeof(*entry));
+        if (entry == NULL) {
+            janus_proxy_lock_release();
+            return;
+        }
+        entry->upstream = upstream;
+        entry->next = janus_proxy_health;
+        janus_proxy_health = entry;
+    }
+
+    if (success) {
+        entry->failures = 0;
+        entry->down_until_ns = 0;
+    } else if (upstream->max_fails > 0) {
+        entry->failures++;
+        if (entry->failures >= upstream->max_fails) {
+            entry->failures = 0;
+            entry->down_until_ns = now + ((uint64_t)upstream->fail_timeout_ms * 1000000ULL);
+        }
+    }
+    janus_proxy_lock_release();
+}
+
+static bool janus_proxy_pool_acquire(const janus_upstream_config_t *upstream,
+                                     janus_socket_t *fd_out) {
+    janus_proxy_pool_entry_t **link;
+    uint64_t now = janus_monotonic_ns();
+    uint64_t timeout_ns = (uint64_t)JANUS_PROXY_IDLE_TIMEOUT_MS * 1000000ULL;
+
+    janus_proxy_lock_acquire();
+    link = &janus_proxy_pool;
+    while (*link != NULL) {
+        janus_proxy_pool_entry_t *entry = *link;
+
+        if (entry->upstream == upstream) {
+            *link = entry->next;
+            janus_proxy_pool_count--;
+            if (now - entry->last_used_ns > timeout_ns) {
+                janus_net_close(entry->fd);
+                free(entry);
+                continue;
+            }
+            *fd_out = entry->fd;
+            free(entry);
+            janus_proxy_lock_release();
+            return true;
+        }
+        link = &entry->next;
+    }
+    janus_proxy_lock_release();
+    return false;
+}
+
+static bool janus_proxy_pool_acquire_usable(const janus_upstream_config_t *upstream,
+                                            janus_socket_t *fd_out) {
+    while (janus_proxy_pool_acquire(upstream, fd_out)) {
+        if (janus_net_idle_connection_usable(*fd_out)) {
+            return true;
+        }
+        janus_net_close(*fd_out);
+    }
+    return false;
+}
+
+static void janus_proxy_pool_release(const janus_upstream_config_t *upstream, janus_socket_t fd) {
+    janus_proxy_pool_entry_t *entry;
+    size_t per_upstream = 0;
+
+    if (!janus_net_is_valid(fd)) {
+        return;
+    }
+
+    janus_proxy_lock_acquire();
+    if (janus_proxy_pool_count >= JANUS_PROXY_MAX_IDLE_TOTAL) {
+        janus_proxy_lock_release();
+        janus_net_close(fd);
+        return;
+    }
+
+    {
+        janus_proxy_pool_entry_t *current;
+
+        for (current = janus_proxy_pool; current != NULL; current = current->next) {
+            if (current->upstream == upstream) {
+                per_upstream++;
+            }
+        }
+    }
+    if (per_upstream >= JANUS_PROXY_MAX_IDLE_PER_UPSTREAM) {
+        janus_proxy_lock_release();
+        janus_net_close(fd);
+        return;
+    }
+
+    entry = (janus_proxy_pool_entry_t *)malloc(sizeof(*entry));
+    if (entry == NULL) {
+        janus_proxy_lock_release();
+        janus_net_close(fd);
+        return;
+    }
+    entry->fd = fd;
+    entry->upstream = upstream;
+    entry->last_used_ns = janus_monotonic_ns();
+    entry->next = janus_proxy_pool;
+    janus_proxy_pool = entry;
+    janus_proxy_pool_count++;
+    janus_proxy_lock_release();
+}
+
+void janus_http_proxy_shutdown(void) {
+    janus_proxy_pool_entry_t *pool_entry;
+    janus_proxy_health_entry_t *health_entry;
+
+    janus_proxy_lock_acquire();
+    pool_entry = janus_proxy_pool;
+    janus_proxy_pool = NULL;
+    janus_proxy_pool_count = 0;
+    health_entry = janus_proxy_health;
+    janus_proxy_health = NULL;
+    janus_proxy_lock_release();
+
+    while (pool_entry != NULL) {
+        janus_proxy_pool_entry_t *next = pool_entry->next;
+
+        janus_net_close(pool_entry->fd);
+        free(pool_entry);
+        pool_entry = next;
+    }
+    while (health_entry != NULL) {
+        janus_proxy_health_entry_t *next = health_entry->next;
+
+        free(health_entry);
+        health_entry = next;
+    }
+}
 
 typedef struct janus_proxy_sink {
     janus_http_response_t *response;
@@ -331,6 +549,15 @@ static int janus_proxy_parse_headers(janus_pool_t *pool, const unsigned char *da
         JANUS_ERROR_SET(error, -EIO,
                         "upstream Content-Length and Transfer-Encoding are mutually exclusive");
         return -EIO;
+    }
+
+    meta->keep_alive = !janus_proxy_nominated(&meta->headers, "close", 5);
+    if (meta->upstream_version == JANUS_HTTP_VERSION_10) {
+        meta->keep_alive =
+            meta->keep_alive && janus_proxy_nominated(&meta->headers, "keep-alive", 10);
+    }
+    if (!meta->has_content_length && !meta->chunked) {
+        meta->keep_alive = false;
     }
     return 0;
 }
@@ -674,48 +901,84 @@ static size_t janus_proxy_select_start(const janus_reverse_proxy_config_t *confi
     }
 }
 
+static int janus_proxy_connect_one(const janus_upstream_config_t *upstream, janus_socket_t *fd_out,
+                                   bool *from_pool_out, janus_error_t *error) {
+    char connect_host[256];
+    const char *host = upstream->host;
+    janus_socket_t fd = JANUS_INVALID_SOCKET;
+    janus_error_t local_error;
+    int result;
+
+    if (janus_proxy_pool_acquire_usable(upstream, &fd)) {
+        *fd_out = fd;
+        *from_pool_out = true;
+        (void)janus_net_set_nodelay(fd, true);
+        (void)janus_net_set_recv_timeout(fd, JANUS_PROXY_IO_TIMEOUT_MS);
+        (void)janus_net_set_send_timeout(fd, JANUS_PROXY_IO_TIMEOUT_MS);
+        return 0;
+    }
+
+    if (upstream->host_len >= 2u && upstream->host[0] == '[' &&
+        upstream->host[upstream->host_len - 1u] == ']') {
+        if (upstream->host_len - 1u > sizeof(connect_host)) {
+            JANUS_ERROR_SET(error, -EINVAL, "upstream host name too long");
+            return -EINVAL;
+        }
+        memcpy(connect_host, upstream->host + 1, upstream->host_len - 2u);
+        connect_host[upstream->host_len - 2u] = '\0';
+        host = connect_host;
+    }
+
+    janus_error_clear(&local_error);
+    result = janus_net_connect(host, upstream->port, false, &fd, &local_error);
+    if (result != 0) {
+        JANUS_ERROR_SET(error, result, "upstream connect failed: %s", local_error.message);
+        return result;
+    }
+
+    (void)janus_net_set_nodelay(fd, true);
+    (void)janus_net_set_recv_timeout(fd, JANUS_PROXY_IO_TIMEOUT_MS);
+    (void)janus_net_set_send_timeout(fd, JANUS_PROXY_IO_TIMEOUT_MS);
+    *fd_out = fd;
+    *from_pool_out = false;
+    return 0;
+}
+
 static int janus_proxy_connect_upstreams(const janus_reverse_proxy_config_t *config,
                                          size_t start_index,
                                          const janus_upstream_config_t **upstream_out,
-                                         janus_socket_t *fd_out, janus_error_t *error) {
+                                         janus_socket_t *fd_out, bool *from_pool_out,
+                                         janus_error_t *error) {
     size_t count = config->upstream_count;
     size_t attempt;
     int last_error = -EIO;
+    bool any_available = false;
 
     for (attempt = 0; attempt < count; attempt++) {
         size_t index = (start_index + attempt) % count;
         const janus_upstream_config_t *upstream = &config->upstreams[index];
-        char connect_host[256];
-        const char *host = upstream->host;
-        janus_socket_t fd = JANUS_INVALID_SOCKET;
-        janus_error_t local_error;
+        bool from_pool = false;
         int result;
 
-        if (upstream->host_len >= 2u && upstream->host[0] == '[' &&
-            upstream->host[upstream->host_len - 1u] == ']') {
-            if (upstream->host_len - 1u > sizeof(connect_host)) {
-                continue;
-            }
-            memcpy(connect_host, upstream->host + 1, upstream->host_len - 2u);
-            connect_host[upstream->host_len - 2u] = '\0';
-            host = connect_host;
-        }
-
-        janus_error_clear(&local_error);
-        result = janus_net_connect(host, upstream->port, false, &fd, &local_error);
-        if (result != 0) {
-            last_error = result;
+        if (!janus_proxy_health_available(upstream)) {
             continue;
         }
+        any_available = true;
 
-        (void)janus_net_set_nodelay(fd, true);
-        (void)janus_net_set_recv_timeout(fd, JANUS_PROXY_IO_TIMEOUT_MS);
-        (void)janus_net_set_send_timeout(fd, JANUS_PROXY_IO_TIMEOUT_MS);
-        *upstream_out = upstream;
-        *fd_out = fd;
-        return 0;
+        result = janus_proxy_connect_one(upstream, fd_out, &from_pool, error);
+        if (result == 0) {
+            *upstream_out = upstream;
+            *from_pool_out = from_pool;
+            return 0;
+        }
+        last_error = result;
+        janus_proxy_health_record(upstream, false);
     }
 
+    if (!any_available) {
+        JANUS_ERROR_SET(error, -EHOSTUNREACH, "no healthy upstreams available");
+        return -EHOSTUNREACH;
+    }
     JANUS_ERROR_SET(error, last_error, "all upstreams failed");
     return last_error;
 }
@@ -785,8 +1048,8 @@ static int janus_proxy_build_request(const janus_http_request_t *request,
     } else if (janus_buffer_append(output, upstream->host, upstream->host_len) != 0) {
         goto overflow;
     }
-    if (janus_buffer_append(output, "\r\nConnection: close\r\n",
-                            sizeof("\r\nConnection: close\r\n") - 1u) != 0) {
+    if (janus_buffer_append(output, "\r\nConnection: keep-alive\r\n",
+                            sizeof("\r\nConnection: keep-alive\r\n") - 1u) != 0) {
         goto overflow;
     }
 
@@ -861,6 +1124,20 @@ static int janus_proxy_write_all(janus_io_t *io, const unsigned char *data, size
     return 0;
 }
 
+static bool janus_proxy_method_idempotent(const janus_http_request_t *request) {
+    switch (request->method) {
+        case JANUS_HTTP_METHOD_GET:
+        case JANUS_HTTP_METHOD_HEAD:
+        case JANUS_HTTP_METHOD_PUT:
+        case JANUS_HTTP_METHOD_DELETE:
+        case JANUS_HTTP_METHOD_OPTIONS:
+        case JANUS_HTTP_METHOD_TRACE:
+            return true;
+        default:
+            return false;
+    }
+}
+
 int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
                              const janus_http_request_t *request, const unsigned char *body,
                              size_t body_length, const char *peer, janus_io_t *client_io,
@@ -876,8 +1153,13 @@ int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
     janus_http_response_t response;
     bool outgoing_initialized = false;
     bool input_initialized = false;
-    bool no_body;
-    int result = 0;
+    bool no_body = false;
+    bool success = false;
+    bool idempotent;
+    size_t start_index;
+    uint32_t max_attempts;
+    uint32_t attempt;
+    int result = -EIO;
 
     (void)logger;
 
@@ -896,19 +1178,13 @@ int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
         return -ENOTSUP;
     }
 
-    {
-        size_t start_index = janus_proxy_select_start(config, peer);
-
-        result = janus_proxy_connect_upstreams(config, start_index, &upstream, &upstream_fd, error);
-        if (result != 0) {
-            return result;
-        }
-    }
+    idempotent = janus_proxy_method_idempotent(request);
+    start_index = janus_proxy_select_start(config, peer);
+    max_attempts = idempotent ? 1u + config->retries : 1u;
 
     if (janus_buffer_init(&outgoing, 4096) != 0) {
         JANUS_ERROR_SET(error, -ENOMEM, "out of memory building upstream request");
-        result = -ENOMEM;
-        goto out;
+        return -ENOMEM;
     }
     outgoing_initialized = true;
     if (janus_buffer_init(&input, JANUS_PROXY_READ_CHUNK) != 0) {
@@ -918,59 +1194,102 @@ int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
     }
     input_initialized = true;
 
-    result =
-        janus_proxy_build_request(request, upstream, body, body_length, peer, &outgoing, error);
-    if (result != 0) {
-        goto out;
-    }
+    for (attempt = 0; attempt < max_attempts; attempt++) {
+        bool from_pool = false;
+        size_t attempt_start = (start_index + (size_t)attempt) % config->upstream_count;
 
-    janus_io_init(&upstream_io, upstream_fd);
-    result = janus_proxy_write_all(&upstream_io, janus_buffer_const_data(&outgoing),
-                                   janus_buffer_length(&outgoing), error);
-    if (result != 0) {
-        goto out;
-    }
+        janus_buffer_clear(&outgoing);
+        janus_buffer_clear(&input);
+        upstream = NULL;
 
-    result = janus_proxy_read_headers(&upstream_io, &input, client_pool, &meta, error);
-    if (result != 0) {
-        goto out;
-    }
-
-    result = janus_proxy_begin_client_response(request, &meta, client_io, client_pool,
-                                               client_output, &response, started_out, error);
-    if (result != 0) {
-        goto out;
-    }
-
-    no_body = request->method == JANUS_HTTP_METHOD_HEAD || meta.status == 204 || meta.status == 304;
-    if (!no_body) {
-        if (meta.has_content_length) {
-            result = janus_proxy_stream_fixed(&upstream_io, &input, meta.content_length, &response,
-                                              client_output, client_io, error);
-        } else if (meta.chunked) {
-            result = janus_proxy_stream_chunked(&upstream_io, &input, &response, client_output,
-                                                client_io, client_pool, error);
-        } else {
-            result = janus_proxy_stream_close(&upstream_io, &input, &response, client_output,
-                                              client_io, error);
-        }
+        result = janus_proxy_connect_upstreams(config, attempt_start, &upstream, &upstream_fd,
+                                               &from_pool, error);
         if (result != 0) {
-            goto out;
+            break;
         }
+        (void)from_pool;
+
+        result =
+            janus_proxy_build_request(request, upstream, body, body_length, peer, &outgoing, error);
+        if (result != 0) {
+            break;
+        }
+
+        janus_io_init(&upstream_io, upstream_fd);
+        result = janus_proxy_write_all(&upstream_io, janus_buffer_const_data(&outgoing),
+                                       janus_buffer_length(&outgoing), error);
+        if (result != 0) {
+            janus_proxy_health_record(upstream, false);
+            if (attempt + 1u < max_attempts) {
+                janus_net_close(upstream_fd);
+                upstream_fd = JANUS_INVALID_SOCKET;
+                continue;
+            }
+            break;
+        }
+
+        result = janus_proxy_read_headers(&upstream_io, &input, client_pool, &meta, error);
+        if (result != 0) {
+            janus_proxy_health_record(upstream, false);
+            if (attempt + 1u < max_attempts) {
+                janus_net_close(upstream_fd);
+                upstream_fd = JANUS_INVALID_SOCKET;
+                continue;
+            }
+            break;
+        }
+        janus_proxy_health_record(upstream, true);
+
+        result = janus_proxy_begin_client_response(request, &meta, client_io, client_pool,
+                                                   client_output, &response, started_out, error);
+        if (result != 0) {
+            break;
+        }
+
+        no_body =
+            request->method == JANUS_HTTP_METHOD_HEAD || meta.status == 204 || meta.status == 304;
+        if (!no_body) {
+            if (meta.has_content_length) {
+                result = janus_proxy_stream_fixed(&upstream_io, &input, meta.content_length,
+                                                  &response, client_output, client_io, error);
+            } else if (meta.chunked) {
+                result = janus_proxy_stream_chunked(&upstream_io, &input, &response, client_output,
+                                                    client_io, client_pool, error);
+            } else {
+                result = janus_proxy_stream_close(&upstream_io, &input, &response, client_output,
+                                                  client_io, error);
+            }
+            if (result != 0) {
+                janus_proxy_health_record(upstream, false);
+                break;
+            }
+        }
+
+        if (janus_http_response_end(&response) != 0) {
+            JANUS_ERROR_SET(error, -EIO, "failed to finish client response");
+            result = -EIO;
+            break;
+        }
+        if (janus_proxy_flush_client(client_io, client_output, error) != 0) {
+            result = -EIO;
+            break;
+        }
+
+        *status_out = meta.status;
+        *keep_alive_out = response.keep_alive;
+        success = true;
+        result = 0;
+        break;
     }
 
-    if (janus_http_response_end(&response) != 0) {
-        JANUS_ERROR_SET(error, -EIO, "failed to finish client response");
-        result = -EIO;
-        goto out;
+    if (janus_net_is_valid(upstream_fd)) {
+        if (success && meta.keep_alive && !no_body && janus_buffer_length(&input) == 0) {
+            janus_proxy_pool_release(upstream, upstream_fd);
+        } else {
+            janus_net_close(upstream_fd);
+        }
+        upstream_fd = JANUS_INVALID_SOCKET;
     }
-    if (janus_proxy_flush_client(client_io, client_output, error) != 0) {
-        result = -EIO;
-        goto out;
-    }
-
-    *status_out = meta.status;
-    *keep_alive_out = response.keep_alive;
 
 out:
     if (janus_net_is_valid(upstream_fd)) {

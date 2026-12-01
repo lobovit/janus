@@ -14,6 +14,7 @@
 127.0.0.1:8081 {
 	reverse_proxy 127.0.0.1:9000 127.0.0.1:9001 {
 		lb_policy round_robin
+		lb_retries 2
 	}
 }
 

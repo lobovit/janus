@@ -111,4 +111,13 @@ int janus_net_local_port(janus_socket_t fd, uint16_t *out_port, janus_error_t *e
  */
 int janus_net_shutdown_write(janus_socket_t fd);
 
+/**
+ * janus_net_idle_connection_usable - Check an idle connection before reuse.
+ *
+ * A safe keep-alive connection has no pending bytes and has not been closed
+ * by the peer. Readable data here means either EOF or protocol desync, so the
+ * caller must discard the connection.
+ */
+bool janus_net_idle_connection_usable(janus_socket_t fd);
+
 #endif /* JANUS_PLATFORM_NET_H */

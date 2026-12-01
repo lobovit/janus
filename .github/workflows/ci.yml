@@ -27,10 +27,12 @@ jobs:
           clang_major="$(clang -dumpversion | cut -d. -f1)"
           sudo apt-get install -y "libclang-rt-${clang_major}-dev" || sudo apt-get install -y libclang-rt-dev || true
           python -m pip install --disable-pip-version-check clang-format==22.1.8 clang-tidy==22.1.8
-          scripts="$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
-          echo "CLANG_FORMAT=${scripts}/clang-format" >> "$GITHUB_ENV"
-          echo "CLANG_TIDY=${scripts}/clang-tidy" >> "$GITHUB_ENV"
-          echo "$scripts" >> "$GITHUB_PATH"
+          clang_format_bin="$(command -v clang-format)"
+          clang_tidy_bin="$(command -v clang-tidy)"
+          test -n "$clang_format_bin"
+          test -n "$clang_tidy_bin"
+          echo "CLANG_FORMAT=$clang_format_bin" >> "$GITHUB_ENV"
+          echo "CLANG_TIDY=$clang_tidy_bin" >> "$GITHUB_ENV"
       - name: Show toolchain
         run: |
           clang --version

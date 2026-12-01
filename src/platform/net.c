@@ -15,6 +15,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -621,4 +622,69 @@ int janus_net_shutdown_write(janus_socket_t fd) {
     }
 #endif
     return 0;
+}
+
+bool janus_net_idle_connection_usable(janus_socket_t fd) {
+    char byte;
+    int peek;
+
+    if (!janus_net_is_valid(fd)) {
+        return false;
+    }
+
+#if defined(_WIN32)
+    {
+        WSAPOLLFD descriptor;
+        int result;
+
+        descriptor.fd = (SOCKET)fd;
+        descriptor.events = POLLRDNORM;
+        descriptor.revents = 0;
+        result = WSAPoll(&descriptor, 1, 0);
+        if (result <= 0) {
+            return result == 0;
+        }
+        if ((descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+            return false;
+        }
+        if ((descriptor.revents & POLLRDNORM) == 0) {
+            return true;
+        }
+        peek = recv((SOCKET)fd, &byte, 1, MSG_PEEK);
+        if (peek == 0) {
+            return false;
+        }
+        if (peek == SOCKET_ERROR) {
+            return WSAGetLastError() == WSAEWOULDBLOCK;
+        }
+        return false;
+    }
+#else
+    {
+        struct pollfd descriptor;
+        int ready;
+
+        descriptor.fd = fd;
+        descriptor.events = POLLIN;
+        descriptor.revents = 0;
+        ready = poll(&descriptor, 1, 0);
+        if (ready <= 0) {
+            return ready == 0;
+        }
+        if ((descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+            return false;
+        }
+        if ((descriptor.revents & POLLIN) == 0) {
+            return true;
+        }
+        peek = (int)recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+        if (peek == 0) {
+            return false;
+        }
+        if (peek < 0) {
+            return errno == EAGAIN || errno == EWOULDBLOCK;
+        }
+        return false;
+    }
+#endif
 }

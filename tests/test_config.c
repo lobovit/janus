@@ -24,8 +24,9 @@ int test_config_valid(void) {
                                "\"match\":[{\"host\":[\"Example.com\",\"*.example.org\"],"
                                "\"path\":[\"/api/*\"],\"method\":[\"GET\",\"POST\"]}],"
                                "\"handle\":[{\"handler\":\"reverse_proxy\","
-                               "\"upstreams\":[{\"address\":\"127.0.0.1:9000\",\"weight\":2}],"
-                               "\"lb_policy\":\"least_conn\"}]"
+                               "\"upstreams\":[{\"address\":\"127.0.0.1:9000\",\"weight\":2,"
+                               "\"max_fails\":4,\"fail_timeout_ms\":2500}],"
+                               "\"lb_policy\":\"least_conn\",\"retries\":2}]"
                                "}]"
                                "}]}}}";
     janus_pool_t *pool = janus_pool_create(0);
@@ -67,6 +68,9 @@ int test_config_valid(void) {
     JT_ASSERT_STR_EQ(handler->as.reverse_proxy.upstreams[0].host, "127.0.0.1");
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstreams[0].port, 9000);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstreams[0].weight, 2);
+    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstreams[0].max_fails, 4);
+    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstreams[0].fail_timeout_ms, 2500);
+    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.retries, 2);
 
     janus_pool_destroy(pool);
     return 0;

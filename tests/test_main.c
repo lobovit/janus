@@ -1,3 +1,4 @@
+#include "janus/http/proxy.h"
 #include "janus_test.h"
 #include "tests.h"
 
@@ -64,7 +65,14 @@ int main(void) {
         {"connection: reverse_proxy success", test_connection_reverse_proxy_success},
         {"connection: reverse_proxy chunked", test_connection_reverse_proxy_chunked},
         {"connection: reverse_proxy keep-alive", test_connection_reverse_proxy_keep_alive},
+        {"connection: reverse_proxy pool", test_connection_reverse_proxy_pool},
+        {"connection: reverse_proxy retry", test_connection_reverse_proxy_retry},
     };
 
-    return janus_test_run(tests, sizeof(tests) / sizeof(tests[0]));
+    {
+        int result = janus_test_run(tests, sizeof(tests) / sizeof(tests[0]));
+
+        janus_http_proxy_shutdown();
+        return result;
+    }
 }

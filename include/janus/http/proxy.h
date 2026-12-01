@@ -46,4 +46,11 @@ int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
                              janus_logger_t *logger, int *status_out, bool *keep_alive_out,
                              bool *started_out, janus_error_t *error);
 
+/**
+ * janus_http_proxy_shutdown - Close idle upstream connections and health state.
+ *
+ * Call after all worker threads have stopped using the proxy.
+ */
+void janus_http_proxy_shutdown(void);
+
 #endif /* JANUS_HTTP_PROXY_H */

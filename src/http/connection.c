@@ -358,9 +358,12 @@ static int janus_http_conn_handle_request(janus_http_connection_t *connection,
                                                error->message);
                             }
                         } else {
-                            int error_status = proxy_result == -ETIMEDOUT
-                                                   ? 504
-                                                   : (proxy_result == -ENOTSUP ? 501 : 502);
+                            int error_status =
+                                proxy_result == -ETIMEDOUT
+                                    ? 504
+                                    : (proxy_result == -ENOTSUP
+                                           ? 501
+                                           : (proxy_result == -EHOSTUNREACH ? 503 : 502));
 
                             status = error_status;
                             if (connection->logger != NULL) {

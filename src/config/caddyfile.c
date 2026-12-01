@@ -467,6 +467,8 @@ static int janus_caddy_parse_reverse_proxy(janus_caddy_parser_t *parser, bool *f
     janus_caddy_token_t upstream;
     janus_caddy_token_t token;
     char policy[32] = "round_robin";
+    char retries[16] = "0";
+    size_t retries_len = 1;
     bool first_upstream = true;
     bool has_upstream;
 
@@ -559,6 +561,14 @@ static int janus_caddy_parse_reverse_proxy(janus_caddy_parser_t *parser, bool *f
                     0) {
                     return -1;
                 }
+            } else if (key.length == 10 && memcmp(key.text, "lb_retries", 10) == 0) {
+                if (janus_caddy_read_value(parser, &value, true) != 1) {
+                    return -1;
+                }
+                if (janus_caddy_copy_token(parser, &value, retries, sizeof(retries),
+                                           &retries_len) != 0) {
+                    return -1;
+                }
             } else {
                 return janus_caddy_fail(parser, key.line, key.column,
                                         "unknown reverse_proxy option '%.*s'", (int)key.length,
@@ -576,6 +586,8 @@ static int janus_caddy_parse_reverse_proxy(janus_caddy_parser_t *parser, bool *f
 
     if (janus_caddy_append(parser, "],\"lb_policy\":", sizeof("],\"lb_policy\":") - 1u) != 0 ||
         janus_caddy_append_string(parser, policy, strlen(policy)) != 0 ||
+        janus_caddy_append(parser, ",\"retries\":", sizeof(",\"retries\":") - 1u) != 0 ||
+        janus_caddy_append(parser, retries, retries_len) != 0 ||
         janus_caddy_append(parser, "}]}", sizeof("}]}") - 1u) != 0) {
         return -1;
     }

@@ -35,6 +35,8 @@ handler, and the proxy streams upstream responses instead of buffering them.
 | Client keep-alive | Keeps the client connection reusable when a proxied response is self-delimited. |
 | Safe framing | Strips hop-by-hop headers in both directions, including headers named by `Connection`. |
 | Load balancing | Supports round-robin, weighted, random and client-IP hash selection, with upstream failover. |
+| Upstream pooling | Reuses idle upstream connections and discards stale sockets before a request. |
+| Passive health | Ejects failing upstreams for a configurable window and retries idempotent requests. |
 | Two config styles | Accepts a Caddyfile-like syntax or canonical JSON with fail-closed validation. |
 | Cross-platform | Runs on Windows and POSIX with Clang or GCC, using shared listeners and a worker-thread runtime. |
 | Explicit errors | Uses negative errno values, and every limit and timeout is declared. |
@@ -83,6 +85,7 @@ the same internal model.
 127.0.0.1:8081/api/* {
     reverse_proxy 127.0.0.1:9000 127.0.0.1:9001 {
         lb_policy round_robin
+        lb_retries 2
     }
 }
 ```
@@ -107,9 +110,15 @@ the same internal model.
                   "handler": "reverse_proxy",
                   "upstreams": [
                     { "address": "127.0.0.1:9000" },
-                    { "address": "127.0.0.1:9001", "weight": 2 }
+                    {
+                      "address": "127.0.0.1:9001",
+                      "weight": 2,
+                      "max_fails": 3,
+                      "fail_timeout_ms": 10000
+                    }
                   ],
-                  "lb_policy": "round_robin"
+                  "lb_policy": "round_robin",
+                  "retries": 2
                 }
               ]
             },
@@ -123,6 +132,11 @@ the same internal model.
   }
 }
 ```
+
+`max_fails` and `fail_timeout_ms` tune passive health per upstream. `retries`
+allows retrying idempotent requests when an upstream fails before the client
+response starts. Idle upstream connections are reused automatically and are
+never shared across workers without locking.
 
 Use `janus adapt` to see the canonical JSON for any supported input:
 
@@ -190,14 +204,15 @@ Implemented:
 - JSON and Caddyfile-like configuration with validation and adaptation
 - First-match router with host, path and method matchers
 - Worker-thread runtime with shared listeners and signal shutdown
-- Streaming reverse proxy with keep-alive, hop-by-hop filtering, failover and
-  load-balancing selection
+- Streaming reverse proxy with keep-alive, connection pooling, passive health,
+  idempotent retries, hop-by-hop filtering, failover and load-balancing
+  selection
 
 Planned next:
 
 - Async event-driven connection handling per worker
 - Process-based master/worker with privilege separation and graceful reload
-- Upstream connection pooling and active/passive health checks
+- Active health checks and xDS-style discovery
 - TLS
 
 ## Development

@@ -20,8 +20,10 @@ static const char *const janus_server_keys[] = {"listen", "routes"};
 static const char *const janus_route_keys[] = {"match", "handle"};
 static const char *const janus_match_keys[] = {"host", "path", "method"};
 static const char *const janus_respond_keys[] = {"handler", "body", "status", "status_code"};
-static const char *const janus_reverse_proxy_keys[] = {"handler", "upstreams", "lb_policy"};
-static const char *const janus_upstream_keys[] = {"address", "dial", "weight"};
+static const char *const janus_reverse_proxy_keys[] = {"handler", "upstreams", "lb_policy",
+                                                       "retries"};
+static const char *const janus_upstream_keys[] = {"address", "dial", "weight", "max_fails",
+                                                  "fail_timeout_ms"};
 
 static int janus_config_fail(janus_error_t *error, int code, const char *format, ...)
 #if defined(__clang__)
@@ -297,6 +299,8 @@ static int janus_config_parse_upstream(janus_pool_t *pool, const janus_json_valu
     const char *address = NULL;
     size_t address_len = 0;
     int64_t weight = 1;
+    int64_t max_fails = 3;
+    int64_t fail_timeout_ms = 10000;
     janus_http_limits_t limits;
     janus_error_t local;
     bool has_port = false;
@@ -314,6 +318,8 @@ static int janus_config_parse_upstream(janus_pool_t *pool, const janus_json_valu
         const janus_json_value_t *address_value;
         const janus_json_value_t *dial_value;
         const janus_json_value_t *weight_value;
+        const janus_json_value_t *max_fails_value;
+        const janus_json_value_t *fail_timeout_value;
 
         if (janus_config_check_keys(value, janus_upstream_keys,
                                     sizeof(janus_upstream_keys) / sizeof(janus_upstream_keys[0]),
@@ -342,12 +348,33 @@ static int janus_config_parse_upstream(janus_pool_t *pool, const janus_json_valu
                 return janus_config_fail(error, -EINVAL, "%s: weight must be an integer", path);
             }
         }
+
+        max_fails_value = janus_json_object_get_cstr(value, "max_fails");
+        if (max_fails_value != NULL) {
+            if (!janus_json_get_int(max_fails_value, &max_fails)) {
+                return janus_config_fail(error, -EINVAL, "%s: max_fails must be an integer", path);
+            }
+        }
+
+        fail_timeout_value = janus_json_object_get_cstr(value, "fail_timeout_ms");
+        if (fail_timeout_value != NULL) {
+            if (!janus_json_get_int(fail_timeout_value, &fail_timeout_ms)) {
+                return janus_config_fail(error, -EINVAL, "%s: fail_timeout_ms must be an integer",
+                                         path);
+            }
+        }
     } else {
         return janus_config_fail(error, -EINVAL, "%s: invalid upstream", path);
     }
 
     if (weight < 1 || weight > 100000) {
         return janus_config_fail(error, -EINVAL, "%s: weight out of range", path);
+    }
+    if (max_fails < 0 || max_fails > 1000) {
+        return janus_config_fail(error, -EINVAL, "%s: max_fails out of range", path);
+    }
+    if (fail_timeout_ms < 0 || fail_timeout_ms > 3600000) {
+        return janus_config_fail(error, -EINVAL, "%s: fail_timeout_ms out of range", path);
     }
 
     janus_http_limits_defaults(&limits);
@@ -365,6 +392,8 @@ static int janus_config_parse_upstream(janus_pool_t *pool, const janus_json_valu
     out->address = address;
     out->address_len = address_len;
     out->weight = (uint32_t)weight;
+    out->max_fails = (uint32_t)max_fails;
+    out->fail_timeout_ms = (uint32_t)fail_timeout_ms;
     return 0;
 }
 
@@ -420,6 +449,8 @@ static int janus_config_parse_reverse_proxy(janus_pool_t *pool, const janus_json
                                             janus_error_t *error) {
     const janus_json_value_t *upstreams;
     const janus_json_value_t *lb_policy_value;
+    const janus_json_value_t *retries_value;
+    int64_t retries = 0;
     size_t count;
     size_t index;
     janus_lb_policy_t policy = JANUS_LB_ROUND_ROBIN;
@@ -466,8 +497,19 @@ static int janus_config_parse_reverse_proxy(janus_pool_t *pool, const janus_json
         }
     }
 
+    retries_value = janus_json_object_get_cstr(value, "retries");
+    if (retries_value != NULL) {
+        if (!janus_json_get_int(retries_value, &retries)) {
+            return janus_config_fail(error, -EINVAL, "%s: retries must be an integer", path);
+        }
+    }
+    if (retries < 0 || retries > 10) {
+        return janus_config_fail(error, -EINVAL, "%s: retries out of range", path);
+    }
+
     out->type = JANUS_HANDLER_REVERSE_PROXY;
     out->as.reverse_proxy.lb_policy = policy;
+    out->as.reverse_proxy.retries = (uint32_t)retries;
     return 0;
 }
 

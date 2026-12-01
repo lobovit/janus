@@ -32,10 +32,13 @@
                     },
                     {
                       "address": "127.0.0.1:9001",
-                      "weight": 2
+                      "weight": 2,
+                      "max_fails": 3,
+                      "fail_timeout_ms": 10000
                     }
                   ],
-                  "lb_policy": "round_robin"
+                  "lb_policy": "round_robin",
+                  "retries": 2
                 }
               ]
             },

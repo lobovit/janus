@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "janus/http/connection.h"
+#include "janus/http/proxy.h"
 #include "janus/http/router.h"
 #include "janus/platform/net.h"
 #include "janus/platform/thread.h"
@@ -465,6 +466,7 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
         }
     }
 
+    janus_http_proxy_shutdown();
     janus_server_close_listeners(listeners, listener_index);
     janus_net_shutdown();
     return result;

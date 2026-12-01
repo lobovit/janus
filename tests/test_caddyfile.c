@@ -29,6 +29,7 @@ int test_caddyfile_basic(void) {
                                ":9090 {\n"
                                "    reverse_proxy 127.0.0.1:9000 127.0.0.1:9001 {\n"
                                "        lb_policy least_conn\n"
+                               "        lb_retries 2\n"
                                "    }\n"
                                "}\n";
     janus_pool_t *pool = janus_pool_create(0);
@@ -59,6 +60,7 @@ int test_caddyfile_basic(void) {
     JT_ASSERT_EQ_I64(handler->type, JANUS_HANDLER_REVERSE_PROXY);
     JT_ASSERT_EQ_I64(handler->as.reverse_proxy.lb_policy, JANUS_LB_LEAST_CONN);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstream_count, 2);
+    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.retries, 2);
     JT_ASSERT_STR_EQ(handler->as.reverse_proxy.upstreams[1].address, "127.0.0.1:9001");
 
     janus_pool_destroy(pool);
