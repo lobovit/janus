@@ -1,0 +1,56 @@
+{
+  "workers": 2,
+  "admin": {
+    "listen": "127.0.0.1:2019"
+  },
+  "logging": {
+    "level": "info",
+    "format": "json"
+  },
+  "apps": {
+    "http": {
+      "servers": [
+        {
+          "listen": [
+            "127.0.0.1:8080"
+          ],
+          "routes": [
+            {
+              "match": [
+                {
+                  "path": [
+                    "/api/*"
+                  ]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "reverse_proxy",
+                  "upstreams": [
+                    {
+                      "address": "127.0.0.1:9000"
+                    },
+                    {
+                      "address": "127.0.0.1:9001",
+                      "weight": 2
+                    }
+                  ],
+                  "lb_policy": "round_robin"
+                }
+              ]
+            },
+            {
+              "handle": [
+                {
+                  "handler": "respond",
+                  "body": "janus is running\n",
+                  "status": 200
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,27 @@
+---
+Checks: >
+  clang-analyzer-*,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  bugprone-*,
+  -bugprone-branch-clone,
+  -bugprone-casting-through-void,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  cert-*,
+  -cert-err33-c,
+  -cert-msc32-c,
+  -cert-msc51-cpp,
+  performance-*,
+  -performance-no-int-to-ptr,
+  readability-*,
+  -readability-avoid-nested-conditional-operator,
+  -readability-function-cognitive-complexity,
+  -readability-identifier-length,
+  -readability-implicit-bool-conversion,
+  -readability-magic-numbers,
+  -readability-suspicious-call-argument,
+  -readability-uppercase-literal-suffix,
+  -readability-use-concise-preprocessor-directives
+WarningsAsErrors: ''
+HeaderFilterRegex: '(include|src|tests)/.*'
+FormatStyle: file

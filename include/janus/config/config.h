@@ -1,0 +1,152 @@
+/*
+ * config.h - Typed Janus configuration model.
+ *
+ * The canonical document is JSON. The Caddyfile-like adapter produces the same
+ * document, and this layer validates it strictly: unknown fields, wrong types,
+ * empty required collections, invalid addresses and invalid match patterns are
+ * rejected before any runtime state is provisioned.
+ */
+#ifndef JANUS_CONFIG_CONFIG_H
+#define JANUS_CONFIG_CONFIG_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "janus/config/json.h"
+#include "janus/core/buffer.h"
+#include "janus/core/error.h"
+#include "janus/core/log.h"
+#include "janus/core/mem_pool.h"
+
+typedef enum janus_lb_policy {
+    JANUS_LB_ROUND_ROBIN = 0,
+    JANUS_LB_WEIGHTED_ROUND_ROBIN,
+    JANUS_LB_LEAST_CONN,
+    JANUS_LB_IP_HASH,
+    JANUS_LB_RANDOM,
+} janus_lb_policy_t;
+
+typedef struct janus_upstream_config {
+    const char *address;
+    size_t address_len;
+    const char *host;
+    size_t host_len;
+    uint16_t port;
+    uint32_t weight;
+} janus_upstream_config_t;
+
+typedef struct janus_respond_config {
+    int status;
+    const char *body;
+    size_t body_len;
+} janus_respond_config_t;
+
+typedef struct janus_reverse_proxy_config {
+    janus_upstream_config_t *upstreams;
+    size_t upstream_count;
+    janus_lb_policy_t lb_policy;
+} janus_reverse_proxy_config_t;
+
+typedef enum janus_handler_type {
+    JANUS_HANDLER_RESPOND = 0,
+    JANUS_HANDLER_REVERSE_PROXY,
+} janus_handler_type_t;
+
+typedef struct janus_handler_config {
+    janus_handler_type_t type;
+    union {
+        janus_respond_config_t respond;
+        janus_reverse_proxy_config_t reverse_proxy;
+    } as;
+} janus_handler_config_t;
+
+typedef struct janus_match_set {
+    const char **hosts;
+    size_t host_count;
+    const char **paths;
+    size_t path_count;
+    const char **methods;
+    size_t method_count;
+} janus_match_set_t;
+
+typedef struct janus_route_config {
+    janus_match_set_t *matches;
+    size_t match_count;
+    janus_handler_config_t *handlers;
+    size_t handler_count;
+} janus_route_config_t;
+
+typedef struct janus_server_config {
+    const char **listen;
+    size_t listen_count;
+    janus_route_config_t *routes;
+    size_t route_count;
+} janus_server_config_t;
+
+typedef struct janus_http_app_config {
+    janus_server_config_t *servers;
+    size_t server_count;
+} janus_http_app_config_t;
+
+typedef struct janus_admin_config {
+    const char *listen;
+    size_t listen_len;
+} janus_admin_config_t;
+
+typedef struct janus_logging_config {
+    enum janus_log_level level;
+    bool json;
+} janus_logging_config_t;
+
+typedef struct janus_config {
+    janus_pool_t *pool;
+    const janus_json_value_t *document;
+    janus_admin_config_t admin;
+    janus_logging_config_t logging;
+    janus_http_app_config_t http;
+    size_t workers;
+    bool has_http;
+} janus_config_t;
+
+void janus_config_init(janus_config_t *config, janus_pool_t *pool);
+
+/**
+ * janus_config_from_json - Validate and convert a JSON document.
+ * @config: initialized configuration with a pool.
+ * @root: parsed JSON root (must be an object).
+ * @error: optional error context.
+ *
+ * Return: 0 on success, negative errno on validation failure.
+ */
+int janus_config_from_json(janus_config_t *config, const janus_json_value_t *root,
+                           janus_error_t *error);
+
+/**
+ * janus_config_load - Parse and validate configuration text.
+ * @config: initialized configuration with a pool.
+ * @text: configuration bytes.
+ * @length: byte length.
+ * @adapter: "json" or "caddyfile".
+ * @error: optional error context.
+ */
+int janus_config_load(janus_config_t *config, const char *text, size_t length, const char *adapter,
+                      janus_error_t *error);
+
+int janus_config_load_file(janus_config_t *config, const char *path, const char *adapter,
+                           janus_error_t *error);
+
+/**
+ * janus_config_adapter_for_path - Choose an adapter from a file extension.
+ * Returns "json" for *.json, otherwise "caddyfile".
+ */
+const char *janus_config_adapter_for_path(const char *path);
+
+int janus_config_to_json(const janus_config_t *config, janus_buffer_t *output, bool pretty);
+
+const char *janus_lb_policy_name(janus_lb_policy_t policy);
+bool janus_lb_policy_parse(const char *name, size_t length, janus_lb_policy_t *out);
+bool janus_config_parse_log_level(const char *name, size_t length, enum janus_log_level *out);
+const char *janus_config_log_level_name(enum janus_log_level level);
+
+#endif /* JANUS_CONFIG_CONFIG_H */

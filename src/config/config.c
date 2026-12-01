@@ -1,0 +1,1041 @@
+#include "janus/config/config.h"
+
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "janus/config/caddyfile.h"
+#include "janus/http/headers.h"
+#include "janus/http/limits.h"
+#include "janus/http/uri.h"
+
+static const char *const janus_root_keys[] = {"workers", "admin", "logging", "apps"};
+static const char *const janus_admin_keys[] = {"listen"};
+static const char *const janus_logging_keys[] = {"level", "format"};
+static const char *const janus_apps_keys[] = {"http"};
+static const char *const janus_http_keys[] = {"servers"};
+static const char *const janus_server_keys[] = {"listen", "routes"};
+static const char *const janus_route_keys[] = {"match", "handle"};
+static const char *const janus_match_keys[] = {"host", "path", "method"};
+static const char *const janus_respond_keys[] = {"handler", "body", "status", "status_code"};
+static const char *const janus_reverse_proxy_keys[] = {"handler", "upstreams", "lb_policy"};
+static const char *const janus_upstream_keys[] = {"address", "dial", "weight"};
+
+static int janus_config_fail(janus_error_t *error, int code, const char *format, ...)
+#if defined(__clang__)
+    __attribute__((format(printf, 3, 4)))
+#endif
+    ;
+
+static int janus_config_fail(janus_error_t *error, int code, const char *format, ...) {
+    va_list args;
+
+    if (error != NULL) {
+        error->code = code;
+        error->file = __FILE__;
+        error->line = __LINE__;
+        error->message[0] = '\0';
+        if (format != NULL) {
+            va_start(args, format);
+            (void)vsnprintf(error->message, sizeof(error->message), format, args);
+            va_end(args);
+        }
+    }
+    return -1;
+}
+
+static int janus_config_check_keys(const janus_json_value_t *object, const char *const *allowed,
+                                   size_t allowed_count, const char *path, janus_error_t *error) {
+    const janus_json_member_t *member;
+
+    if (object == NULL || object->type != JANUS_JSON_OBJECT) {
+        return janus_config_fail(error, -EINVAL, "%s: expected object", path);
+    }
+
+    for (member = janus_json_object_first(object); member != NULL; member = member->next) {
+        size_t index;
+        bool found = false;
+
+        for (index = 0; index < allowed_count; index++) {
+            size_t allowed_len = strlen(allowed[index]);
+
+            if (member->key_len == allowed_len &&
+                memcmp(member->key, allowed[index], allowed_len) == 0) {
+                found = true;
+                break;
+            }
+        }
+
+        if (!found) {
+            return janus_config_fail(error, -EINVAL, "%s: unknown field '%.*s'", path,
+                                     (int)member->key_len, member->key);
+        }
+    }
+    return 0;
+}
+
+static int janus_config_get_string(const janus_json_value_t *object, const char *key,
+                                   const char *path, bool required, const char **out,
+                                   size_t *out_len, janus_error_t *error) {
+    const janus_json_value_t *value = janus_json_object_get_cstr(object, key);
+
+    if (value == NULL) {
+        if (required) {
+            return janus_config_fail(error, -EINVAL, "%s: missing '%s'", path, key);
+        }
+        *out = NULL;
+        *out_len = 0;
+        return 0;
+    }
+
+    if (!janus_json_get_string(value, out, out_len)) {
+        return janus_config_fail(error, -EINVAL, "%s.%s: expected string", path, key);
+    }
+    return 0;
+}
+
+static int janus_config_copy_lower(janus_pool_t *pool, const char *data, size_t length,
+                                   const char **out, janus_error_t *error) {
+    char *copy;
+    size_t index;
+
+    copy = (char *)janus_pool_alloc(pool, length + 1u);
+    if (copy == NULL) {
+        return janus_config_fail(error, -ENOMEM, "out of memory copying string");
+    }
+
+    for (index = 0; index < length; index++) {
+        unsigned char byte = (unsigned char)data[index];
+
+        if (byte >= 'A' && byte <= 'Z') {
+            byte = (unsigned char)(byte + ('a' - 'A'));
+        }
+        copy[index] = (char)byte;
+    }
+    copy[length] = '\0';
+    *out = copy;
+    return 0;
+}
+
+static int janus_config_string_list(janus_pool_t *pool, const janus_json_value_t *value,
+                                    const char *path, bool lowercase, const char ***out,
+                                    size_t *out_count, janus_error_t *error) {
+    size_t count;
+    const char **list;
+    size_t index;
+
+    if (value == NULL) {
+        return janus_config_fail(error, -EINVAL, "%s: missing value", path);
+    }
+
+    if (value->type == JANUS_JSON_STRING) {
+        count = 1;
+    } else if (value->type == JANUS_JSON_ARRAY) {
+        count = janus_json_array_count(value);
+    } else {
+        return janus_config_fail(error, -EINVAL, "%s: expected string or array of strings", path);
+    }
+
+    if (count == 0) {
+        return janus_config_fail(error, -EINVAL, "%s: empty list", path);
+    }
+
+    list = (const char **)janus_pool_calloc(pool, count, sizeof(*list));
+    if (list == NULL) {
+        return janus_config_fail(error, -ENOMEM, "%s: out of memory", path);
+    }
+
+    for (index = 0; index < count; index++) {
+        const janus_json_value_t *item =
+            value->type == JANUS_JSON_STRING ? value : janus_json_array_get(value, index);
+        const char *data;
+        size_t length;
+
+        if (!janus_json_get_string(item, &data, &length)) {
+            return janus_config_fail(error, -EINVAL, "%s[%zu]: expected string", path, index);
+        }
+
+        if (lowercase) {
+            if (janus_config_copy_lower(pool, data, length, &list[index], error) != 0) {
+                return -1;
+            }
+        } else {
+            list[index] = data;
+        }
+    }
+
+    *out = list;
+    *out_count = count;
+    return 0;
+}
+
+static int janus_config_validate_host_pattern(janus_pool_t *pool, const char *pattern,
+                                              size_t length, janus_error_t *error) {
+    janus_http_limits_t limits;
+    janus_error_t local;
+    const char *host;
+    size_t host_len;
+    uint16_t port;
+    bool has_port;
+    const char *check = pattern;
+    size_t check_len = length;
+    int result;
+
+    if (length == 0) {
+        return janus_config_fail(error, -EINVAL, "empty host pattern");
+    }
+    if (length == 1 && pattern[0] == '*') {
+        return 0;
+    }
+    if (length >= 2 && pattern[0] == '*' && pattern[1] == '.') {
+        check = pattern + 2;
+        check_len = length - 2;
+        if (check_len == 0) {
+            return janus_config_fail(error, -EINVAL, "invalid wildcard host pattern");
+        }
+    }
+
+    janus_http_limits_defaults(&limits);
+    janus_error_clear(&local);
+    result = janus_http_validate_host(check, check_len, &limits, pool, &host, &host_len, &port,
+                                      &has_port, &local);
+    if (result != 0) {
+        return janus_config_fail(error, -EINVAL, "invalid host pattern: %s", local.message);
+    }
+    if (has_port) {
+        return janus_config_fail(error, -EINVAL, "host pattern must not include a port");
+    }
+    return 0;
+}
+
+static int janus_config_validate_path_pattern(const char *pattern, size_t length,
+                                              janus_error_t *error) {
+    size_t index;
+
+    if (length == 0) {
+        return janus_config_fail(error, -EINVAL, "empty path pattern");
+    }
+    if (length == 1 && pattern[0] == '*') {
+        return 0;
+    }
+    if (pattern[0] != '/') {
+        return janus_config_fail(error, -EINVAL, "path pattern must start with '/'");
+    }
+
+    for (index = 0; index < length; index++) {
+        unsigned char byte = (unsigned char)pattern[index];
+
+        if (byte == '*') {
+            if (index + 1u != length) {
+                return janus_config_fail(error, -EINVAL,
+                                         "only a trailing '*' wildcard is supported");
+            }
+        } else if (byte < 0x21u || byte == 0x7fu || byte == '?' || byte == '#') {
+            return janus_config_fail(error, -EINVAL, "invalid byte in path pattern");
+        }
+    }
+    return 0;
+}
+
+static int janus_config_validate_listen_address(janus_pool_t *pool, const char *address,
+                                                size_t length, const char *path,
+                                                janus_error_t *error) {
+    janus_http_limits_t limits;
+    janus_error_t local;
+    const char *host;
+    size_t host_len;
+    uint16_t port;
+    bool has_port;
+    int result;
+
+    if (length == 0) {
+        return janus_config_fail(error, -EINVAL, "%s: empty listen address", path);
+    }
+
+    if (address[0] == ':') {
+        uint32_t value = 0;
+        size_t index;
+
+        if (length < 2) {
+            return janus_config_fail(error, -EINVAL, "%s: missing port", path);
+        }
+        for (index = 1; index < length; index++) {
+            unsigned char byte = (unsigned char)address[index];
+
+            if (byte < '0' || byte > '9') {
+                return janus_config_fail(error, -EINVAL, "%s: invalid port", path);
+            }
+            value = (value * 10u) + (uint32_t)(byte - '0');
+            if (value > 65535u) {
+                return janus_config_fail(error, -EINVAL, "%s: invalid port", path);
+            }
+        }
+        if (value == 0) {
+            return janus_config_fail(error, -EINVAL, "%s: invalid port", path);
+        }
+        return 0;
+    }
+
+    janus_http_limits_defaults(&limits);
+    janus_error_clear(&local);
+    result = janus_http_validate_host(address, length, &limits, pool, &host, &host_len, &port,
+                                      &has_port, &local);
+    if (result != 0) {
+        return janus_config_fail(error, -EINVAL, "%s: invalid address: %s", path, local.message);
+    }
+    if (!has_port) {
+        return janus_config_fail(error, -EINVAL, "%s: listen address requires a port", path);
+    }
+    return 0;
+}
+
+static int janus_config_parse_upstream(janus_pool_t *pool, const janus_json_value_t *value,
+                                       const char *path, janus_upstream_config_t *out,
+                                       janus_error_t *error) {
+    const char *address = NULL;
+    size_t address_len = 0;
+    int64_t weight = 1;
+    janus_http_limits_t limits;
+    janus_error_t local;
+    bool has_port = false;
+    int result;
+
+    if (value == NULL) {
+        return janus_config_fail(error, -EINVAL, "%s: missing upstream", path);
+    }
+
+    if (value->type == JANUS_JSON_STRING) {
+        if (!janus_json_get_string(value, &address, &address_len)) {
+            return janus_config_fail(error, -EINVAL, "%s: expected upstream address", path);
+        }
+    } else if (value->type == JANUS_JSON_OBJECT) {
+        const janus_json_value_t *address_value;
+        const janus_json_value_t *dial_value;
+        const janus_json_value_t *weight_value;
+
+        if (janus_config_check_keys(value, janus_upstream_keys,
+                                    sizeof(janus_upstream_keys) / sizeof(janus_upstream_keys[0]),
+                                    path, error) != 0) {
+            return -1;
+        }
+
+        address_value = janus_json_object_get_cstr(value, "address");
+        dial_value = janus_json_object_get_cstr(value, "dial");
+        if (address_value != NULL && dial_value != NULL) {
+            return janus_config_fail(error, -EINVAL, "%s: use either 'address' or 'dial'", path);
+        }
+        if (address_value == NULL) {
+            address_value = dial_value;
+        }
+        if (address_value == NULL) {
+            return janus_config_fail(error, -EINVAL, "%s: missing upstream address", path);
+        }
+        if (!janus_json_get_string(address_value, &address, &address_len)) {
+            return janus_config_fail(error, -EINVAL, "%s: upstream address must be a string", path);
+        }
+
+        weight_value = janus_json_object_get_cstr(value, "weight");
+        if (weight_value != NULL) {
+            if (!janus_json_get_int(weight_value, &weight)) {
+                return janus_config_fail(error, -EINVAL, "%s: weight must be an integer", path);
+            }
+        }
+    } else {
+        return janus_config_fail(error, -EINVAL, "%s: invalid upstream", path);
+    }
+
+    if (weight < 1 || weight > 100000) {
+        return janus_config_fail(error, -EINVAL, "%s: weight out of range", path);
+    }
+
+    janus_http_limits_defaults(&limits);
+    janus_error_clear(&local);
+    result = janus_http_validate_host(address, address_len, &limits, pool, &out->host,
+                                      &out->host_len, &out->port, &has_port, &local);
+    if (result != 0) {
+        return janus_config_fail(error, -EINVAL, "%s: invalid upstream address: %s", path,
+                                 local.message);
+    }
+    if (!has_port) {
+        return janus_config_fail(error, -EINVAL, "%s: upstream requires a port", path);
+    }
+
+    out->address = address;
+    out->address_len = address_len;
+    out->weight = (uint32_t)weight;
+    return 0;
+}
+
+static int janus_config_parse_respond(janus_pool_t *pool, const janus_json_value_t *value,
+                                      const char *path, janus_handler_config_t *out,
+                                      janus_error_t *error) {
+    const janus_json_value_t *status_value;
+    const janus_json_value_t *status_code_value;
+    int64_t status = 200;
+    const char *body = "";
+    size_t body_len = 0;
+
+    (void)pool;
+
+    if (janus_config_check_keys(value, janus_respond_keys,
+                                sizeof(janus_respond_keys) / sizeof(janus_respond_keys[0]), path,
+                                error) != 0) {
+        return -1;
+    }
+
+    status_value = janus_json_object_get_cstr(value, "status");
+    status_code_value = janus_json_object_get_cstr(value, "status_code");
+    if (status_value != NULL && status_code_value != NULL) {
+        return janus_config_fail(error, -EINVAL, "%s: use either 'status' or 'status_code'", path);
+    }
+    if (status_value == NULL) {
+        status_value = status_code_value;
+    }
+    if (status_value != NULL && !janus_json_get_int(status_value, &status)) {
+        return janus_config_fail(error, -EINVAL, "%s: status must be an integer", path);
+    }
+    if (status < 200 || status > 599) {
+        return janus_config_fail(error, -EINVAL, "%s: status out of range", path);
+    }
+
+    if (janus_config_get_string(value, "body", path, false, &body, &body_len, error) != 0) {
+        return -1;
+    }
+    if (body == NULL) {
+        body = "";
+        body_len = 0;
+    }
+
+    out->type = JANUS_HANDLER_RESPOND;
+    out->as.respond.status = (int)status;
+    out->as.respond.body = body;
+    out->as.respond.body_len = body_len;
+    return 0;
+}
+
+static int janus_config_parse_reverse_proxy(janus_pool_t *pool, const janus_json_value_t *value,
+                                            const char *path, janus_handler_config_t *out,
+                                            janus_error_t *error) {
+    const janus_json_value_t *upstreams;
+    const janus_json_value_t *lb_policy_value;
+    size_t count;
+    size_t index;
+    janus_lb_policy_t policy = JANUS_LB_ROUND_ROBIN;
+
+    if (janus_config_check_keys(value, janus_reverse_proxy_keys,
+                                sizeof(janus_reverse_proxy_keys) /
+                                    sizeof(janus_reverse_proxy_keys[0]),
+                                path, error) != 0) {
+        return -1;
+    }
+
+    upstreams = janus_json_object_get_cstr(value, "upstreams");
+    if (upstreams == NULL || upstreams->type != JANUS_JSON_ARRAY ||
+        janus_json_array_count(upstreams) == 0) {
+        return janus_config_fail(error, -EINVAL, "%s: upstreams must be a non-empty array", path);
+    }
+    count = janus_json_array_count(upstreams);
+
+    out->as.reverse_proxy.upstreams = (janus_upstream_config_t *)janus_pool_calloc(
+        pool, count, sizeof(*out->as.reverse_proxy.upstreams));
+    if (out->as.reverse_proxy.upstreams == NULL) {
+        return janus_config_fail(error, -ENOMEM, "%s: out of memory", path);
+    }
+    out->as.reverse_proxy.upstream_count = count;
+
+    for (index = 0; index < count; index++) {
+        char child_path[192];
+
+        (void)snprintf(child_path, sizeof(child_path), "%s.upstreams[%zu]", path, index);
+        if (janus_config_parse_upstream(pool, janus_json_array_get(upstreams, index), child_path,
+                                        &out->as.reverse_proxy.upstreams[index], error) != 0) {
+            return -1;
+        }
+    }
+
+    lb_policy_value = janus_json_object_get_cstr(value, "lb_policy");
+    if (lb_policy_value != NULL) {
+        const char *policy_name;
+        size_t policy_len;
+
+        if (!janus_json_get_string(lb_policy_value, &policy_name, &policy_len) ||
+            !janus_lb_policy_parse(policy_name, policy_len, &policy)) {
+            return janus_config_fail(error, -EINVAL, "%s: invalid lb_policy", path);
+        }
+    }
+
+    out->type = JANUS_HANDLER_REVERSE_PROXY;
+    out->as.reverse_proxy.lb_policy = policy;
+    return 0;
+}
+
+static int janus_config_parse_handler(janus_pool_t *pool, const janus_json_value_t *value,
+                                      const char *path, janus_handler_config_t *out,
+                                      janus_error_t *error) {
+    const char *handler = NULL;
+    size_t handler_len = 0;
+
+    if (value == NULL || value->type != JANUS_JSON_OBJECT) {
+        return janus_config_fail(error, -EINVAL, "%s: expected handler object", path);
+    }
+    if (janus_config_get_string(value, "handler", path, true, &handler, &handler_len, error) != 0) {
+        return -1;
+    }
+    if (handler == NULL) {
+        return janus_config_fail(error, -EINVAL, "%s: missing handler", path);
+    }
+
+    if (handler_len == 7 && memcmp(handler, "respond", 7) == 0) {
+        return janus_config_parse_respond(pool, value, path, out, error);
+    }
+    if (handler_len == 13 && memcmp(handler, "reverse_proxy", 13) == 0) {
+        return janus_config_parse_reverse_proxy(pool, value, path, out, error);
+    }
+    return janus_config_fail(error, -EINVAL, "%s: unknown handler '%.*s'", path, (int)handler_len,
+                             handler);
+}
+
+static int janus_config_parse_match_set(janus_pool_t *pool, const janus_json_value_t *value,
+                                        const char *path, janus_match_set_t *out,
+                                        janus_error_t *error) {
+    const janus_json_value_t *hosts;
+    const janus_json_value_t *paths;
+    const janus_json_value_t *methods;
+    size_t index;
+
+    if (janus_config_check_keys(value, janus_match_keys,
+                                sizeof(janus_match_keys) / sizeof(janus_match_keys[0]), path,
+                                error) != 0) {
+        return -1;
+    }
+
+    hosts = janus_json_object_get_cstr(value, "host");
+    if (hosts != NULL) {
+        if (janus_config_string_list(pool, hosts, path, true, &out->hosts, &out->host_count,
+                                     error) != 0) {
+            return -1;
+        }
+        for (index = 0; index < out->host_count; index++) {
+            if (janus_config_validate_host_pattern(pool, out->hosts[index],
+                                                   strlen(out->hosts[index]), error) != 0) {
+                return -1;
+            }
+        }
+    }
+
+    paths = janus_json_object_get_cstr(value, "path");
+    if (paths != NULL) {
+        if (janus_config_string_list(pool, paths, path, false, &out->paths, &out->path_count,
+                                     error) != 0) {
+            return -1;
+        }
+        for (index = 0; index < out->path_count; index++) {
+            if (janus_config_validate_path_pattern(out->paths[index], strlen(out->paths[index]),
+                                                   error) != 0) {
+                return -1;
+            }
+        }
+    }
+
+    methods = janus_json_object_get_cstr(value, "method");
+    if (methods != NULL) {
+        if (janus_config_string_list(pool, methods, path, false, &out->methods, &out->method_count,
+                                     error) != 0) {
+            return -1;
+        }
+        for (index = 0; index < out->method_count; index++) {
+            if (!janus_http_header_name_valid(out->methods[index], strlen(out->methods[index]),
+                                              true)) {
+                return janus_config_fail(error, -EINVAL, "%s: invalid method", path);
+            }
+        }
+    }
+
+    return 0;
+}
+
+static int janus_config_parse_route(janus_pool_t *pool, const janus_json_value_t *value,
+                                    const char *path, janus_route_config_t *out,
+                                    janus_error_t *error) {
+    const janus_json_value_t *matches;
+    const janus_json_value_t *handlers;
+    size_t count;
+    size_t index;
+
+    if (janus_config_check_keys(value, janus_route_keys,
+                                sizeof(janus_route_keys) / sizeof(janus_route_keys[0]), path,
+                                error) != 0) {
+        return -1;
+    }
+
+    handlers = janus_json_object_get_cstr(value, "handle");
+    if (handlers == NULL || handlers->type != JANUS_JSON_ARRAY ||
+        janus_json_array_count(handlers) == 0) {
+        return janus_config_fail(error, -EINVAL, "%s: handle must be a non-empty array", path);
+    }
+    count = janus_json_array_count(handlers);
+    out->handlers =
+        (janus_handler_config_t *)janus_pool_calloc(pool, count, sizeof(*out->handlers));
+    if (out->handlers == NULL) {
+        return janus_config_fail(error, -ENOMEM, "%s: out of memory", path);
+    }
+    out->handler_count = count;
+
+    for (index = 0; index < count; index++) {
+        char child_path[192];
+
+        (void)snprintf(child_path, sizeof(child_path), "%s.handle[%zu]", path, index);
+        if (janus_config_parse_handler(pool, janus_json_array_get(handlers, index), child_path,
+                                       &out->handlers[index], error) != 0) {
+            return -1;
+        }
+    }
+
+    matches = janus_json_object_get_cstr(value, "match");
+    if (matches != NULL) {
+        if (matches->type != JANUS_JSON_ARRAY || janus_json_array_count(matches) == 0) {
+            return janus_config_fail(error, -EINVAL, "%s: match must be a non-empty array", path);
+        }
+        count = janus_json_array_count(matches);
+        out->matches = (janus_match_set_t *)janus_pool_calloc(pool, count, sizeof(*out->matches));
+        if (out->matches == NULL) {
+            return janus_config_fail(error, -ENOMEM, "%s: out of memory", path);
+        }
+        out->match_count = count;
+
+        for (index = 0; index < count; index++) {
+            char child_path[192];
+
+            (void)snprintf(child_path, sizeof(child_path), "%s.match[%zu]", path, index);
+            if (janus_config_parse_match_set(pool, janus_json_array_get(matches, index), child_path,
+                                             &out->matches[index], error) != 0) {
+                return -1;
+            }
+        }
+    }
+
+    return 0;
+}
+
+static int janus_config_parse_server(janus_pool_t *pool, const janus_json_value_t *value,
+                                     const char *path, janus_server_config_t *out,
+                                     janus_error_t *error) {
+    const janus_json_value_t *listen;
+    const janus_json_value_t *routes;
+    size_t count;
+    size_t index;
+
+    if (janus_config_check_keys(value, janus_server_keys,
+                                sizeof(janus_server_keys) / sizeof(janus_server_keys[0]), path,
+                                error) != 0) {
+        return -1;
+    }
+
+    listen = janus_json_object_get_cstr(value, "listen");
+    if (listen == NULL) {
+        return janus_config_fail(error, -EINVAL, "%s: missing listen", path);
+    }
+    if (janus_config_string_list(pool, listen, path, false, &out->listen, &out->listen_count,
+                                 error) != 0) {
+        return -1;
+    }
+    for (index = 0; index < out->listen_count; index++) {
+        char child_path[192];
+
+        (void)snprintf(child_path, sizeof(child_path), "%s.listen[%zu]", path, index);
+        if (janus_config_validate_listen_address(
+                pool, out->listen[index], strlen(out->listen[index]), child_path, error) != 0) {
+            return -1;
+        }
+    }
+
+    routes = janus_json_object_get_cstr(value, "routes");
+    if (routes == NULL || routes->type != JANUS_JSON_ARRAY || janus_json_array_count(routes) == 0) {
+        return janus_config_fail(error, -EINVAL, "%s: routes must be a non-empty array", path);
+    }
+    count = janus_json_array_count(routes);
+    out->routes = (janus_route_config_t *)janus_pool_calloc(pool, count, sizeof(*out->routes));
+    if (out->routes == NULL) {
+        return janus_config_fail(error, -ENOMEM, "%s: out of memory", path);
+    }
+    out->route_count = count;
+
+    for (index = 0; index < count; index++) {
+        char child_path[192];
+
+        (void)snprintf(child_path, sizeof(child_path), "%s.routes[%zu]", path, index);
+        if (janus_config_parse_route(pool, janus_json_array_get(routes, index), child_path,
+                                     &out->routes[index], error) != 0) {
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+static int janus_config_parse_http(janus_pool_t *pool, const janus_json_value_t *value,
+                                   janus_http_app_config_t *out, janus_error_t *error) {
+    const janus_json_value_t *servers;
+    size_t count;
+    size_t index;
+
+    if (janus_config_check_keys(value, janus_http_keys,
+                                sizeof(janus_http_keys) / sizeof(janus_http_keys[0]), "apps.http",
+                                error) != 0) {
+        return -1;
+    }
+
+    servers = janus_json_object_get_cstr(value, "servers");
+    if (servers == NULL || servers->type != JANUS_JSON_ARRAY ||
+        janus_json_array_count(servers) == 0) {
+        return janus_config_fail(error, -EINVAL, "apps.http: servers must be a non-empty array");
+    }
+    count = janus_json_array_count(servers);
+    out->servers = (janus_server_config_t *)janus_pool_calloc(pool, count, sizeof(*out->servers));
+    if (out->servers == NULL) {
+        return janus_config_fail(error, -ENOMEM, "apps.http: out of memory");
+    }
+    out->server_count = count;
+
+    for (index = 0; index < count; index++) {
+        char path[192];
+
+        (void)snprintf(path, sizeof(path), "apps.http.servers[%zu]", index);
+        if (janus_config_parse_server(pool, janus_json_array_get(servers, index), path,
+                                      &out->servers[index], error) != 0) {
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+void janus_config_init(janus_config_t *config, janus_pool_t *pool) {
+    static const char default_admin[] = "127.0.0.1:2019";
+
+    if (config == NULL) {
+        return;
+    }
+
+    memset(config, 0, sizeof(*config));
+    config->pool = pool;
+    config->admin.listen = default_admin;
+    config->admin.listen_len = sizeof(default_admin) - 1u;
+    config->logging.level = JANUS_LOG_INFO;
+    config->logging.json = false;
+    config->workers = 0;
+}
+
+int janus_config_from_json(janus_config_t *config, const janus_json_value_t *root,
+                           janus_error_t *error) {
+    const janus_json_value_t *value;
+    janus_pool_t *pool;
+
+    if (config == NULL || root == NULL || config->pool == NULL) {
+        return janus_config_fail(error, -EINVAL, "invalid configuration arguments");
+    }
+    if (root->type != JANUS_JSON_OBJECT) {
+        return janus_config_fail(error, -EINVAL, "configuration root must be an object");
+    }
+
+    pool = config->pool;
+    janus_config_init(config, pool);
+    config->document = root;
+
+    if (janus_config_check_keys(root, janus_root_keys,
+                                sizeof(janus_root_keys) / sizeof(janus_root_keys[0]), "config",
+                                error) != 0) {
+        return -1;
+    }
+
+    value = janus_json_object_get_cstr(root, "workers");
+    if (value != NULL) {
+        int64_t workers;
+
+        if (!janus_json_get_int(value, &workers) || workers < 0 || workers > 1024) {
+            return janus_config_fail(error, -EINVAL, "workers: expected integer in [0, 1024]");
+        }
+        config->workers = (size_t)workers;
+    }
+
+    value = janus_json_object_get_cstr(root, "admin");
+    if (value != NULL) {
+        const char *listen;
+        size_t listen_len;
+
+        if (janus_config_check_keys(value, janus_admin_keys,
+                                    sizeof(janus_admin_keys) / sizeof(janus_admin_keys[0]), "admin",
+                                    error) != 0) {
+            return -1;
+        }
+        if (janus_config_get_string(value, "listen", "admin", false, &listen, &listen_len, error) !=
+            0) {
+            return -1;
+        }
+        if (listen != NULL) {
+            if (janus_config_validate_listen_address(pool, listen, listen_len, "admin.listen",
+                                                     error) != 0) {
+                return -1;
+            }
+            config->admin.listen = listen;
+            config->admin.listen_len = listen_len;
+        }
+    }
+
+    value = janus_json_object_get_cstr(root, "logging");
+    if (value != NULL) {
+        const char *level;
+        size_t level_len;
+        const char *format;
+        size_t format_len;
+
+        if (janus_config_check_keys(value, janus_logging_keys,
+                                    sizeof(janus_logging_keys) / sizeof(janus_logging_keys[0]),
+                                    "logging", error) != 0) {
+            return -1;
+        }
+        if (janus_config_get_string(value, "level", "logging", false, &level, &level_len, error) !=
+            0) {
+            return -1;
+        }
+        if (level != NULL &&
+            !janus_config_parse_log_level(level, level_len, &config->logging.level)) {
+            return janus_config_fail(error, -EINVAL, "logging.level: unknown level");
+        }
+        if (janus_config_get_string(value, "format", "logging", false, &format, &format_len,
+                                    error) != 0) {
+            return -1;
+        }
+        if (format != NULL) {
+            if (format_len == 4 && memcmp(format, "json", 4) == 0) {
+                config->logging.json = true;
+            } else if (format_len == 4 && memcmp(format, "text", 4) == 0) {
+                config->logging.json = false;
+            } else {
+                return janus_config_fail(error, -EINVAL, "logging.format: unknown format");
+            }
+        }
+    }
+
+    value = janus_json_object_get_cstr(root, "apps");
+    if (value != NULL) {
+        const janus_json_value_t *http;
+
+        if (janus_config_check_keys(value, janus_apps_keys,
+                                    sizeof(janus_apps_keys) / sizeof(janus_apps_keys[0]), "apps",
+                                    error) != 0) {
+            return -1;
+        }
+        http = janus_json_object_get_cstr(value, "http");
+        if (http != NULL) {
+            if (janus_config_parse_http(pool, http, &config->http, error) != 0) {
+                return -1;
+            }
+            config->has_http = true;
+        }
+    }
+
+    return 0;
+}
+
+int janus_config_load(janus_config_t *config, const char *text, size_t length, const char *adapter,
+                      janus_error_t *error) {
+    janus_json_limits_t limits;
+    janus_json_value_t *root = NULL;
+    int result;
+
+    if (config == NULL || text == NULL || adapter == NULL || config->pool == NULL) {
+        return janus_config_fail(error, -EINVAL, "invalid configuration load arguments");
+    }
+
+    janus_json_limits_defaults(&limits);
+
+    if (strcmp(adapter, "json") == 0) {
+        result = janus_json_parse(config->pool, text, length, &limits, &root, error);
+        if (result != 0) {
+            return result;
+        }
+    } else if (strcmp(adapter, "caddyfile") == 0) {
+        janus_buffer_t adapted;
+
+        if (janus_buffer_init(&adapted, 4096) != 0) {
+            return janus_config_fail(error, -ENOMEM, "out of memory adapting Caddyfile");
+        }
+        result = janus_caddyfile_to_json(text, length, &limits, &adapted, error);
+        if (result == 0) {
+            result = janus_json_parse(config->pool, (const char *)janus_buffer_const_data(&adapted),
+                                      janus_buffer_length(&adapted), &limits, &root, error);
+        }
+        janus_buffer_free(&adapted);
+        if (result != 0) {
+            return result;
+        }
+    } else {
+        return janus_config_fail(error, -EINVAL, "unknown adapter '%s'", adapter);
+    }
+
+    return janus_config_from_json(config, root, error);
+}
+
+const char *janus_config_adapter_for_path(const char *path) {
+    const char *extension;
+
+    if (path == NULL) {
+        return "caddyfile";
+    }
+    extension = strrchr(path, '.');
+    if (extension != NULL) {
+        if ((extension[1] == 'j' || extension[1] == 'J') &&
+            (extension[2] == 's' || extension[2] == 'S') &&
+            (extension[3] == 'o' || extension[3] == 'O') &&
+            (extension[4] == 'n' || extension[4] == 'N') && extension[5] == '\0') {
+            return "json";
+        }
+    }
+    return "caddyfile";
+}
+
+int janus_config_load_file(janus_config_t *config, const char *path, const char *adapter,
+                           janus_error_t *error) {
+    FILE *file;
+    long file_size;
+    char *text;
+    size_t bytes_read;
+    int result;
+
+    if (config == NULL || path == NULL) {
+        return janus_config_fail(error, -EINVAL, "invalid configuration file arguments");
+    }
+    if (adapter == NULL) {
+        adapter = janus_config_adapter_for_path(path);
+    }
+
+    file = fopen(path, "rb");
+    if (file == NULL) {
+        return janus_config_fail(error, -errno, "cannot open '%s'", path);
+    }
+
+    if (fseek(file, 0, SEEK_END) != 0 || (file_size = ftell(file)) < 0 ||
+        fseek(file, 0, SEEK_SET) != 0) {
+        (void)fclose(file);
+        return janus_config_fail(error, -EIO, "cannot size '%s'", path);
+    }
+    if (file_size > 8l * 1024l * 1024l) {
+        (void)fclose(file);
+        return janus_config_fail(error, -E2BIG, "configuration file too large");
+    }
+
+    text = (char *)malloc((size_t)file_size + 1u);
+    if (text == NULL) {
+        (void)fclose(file);
+        return janus_config_fail(error, -ENOMEM, "out of memory reading configuration");
+    }
+
+    bytes_read = fread(text, 1, (size_t)file_size, file);
+    (void)fclose(file);
+    if (bytes_read != (size_t)file_size) {
+        free(text);
+        return janus_config_fail(error, -EIO, "cannot read '%s'", path);
+    }
+    text[bytes_read] = '\0';
+
+    result = janus_config_load(config, text, bytes_read, adapter, error);
+    free(text);
+    return result;
+}
+
+int janus_config_to_json(const janus_config_t *config, janus_buffer_t *output, bool pretty) {
+    if (config == NULL || config->document == NULL || output == NULL) {
+        return -EINVAL;
+    }
+    return janus_json_write(config->document, output, pretty);
+}
+
+const char *janus_lb_policy_name(janus_lb_policy_t policy) {
+    switch (policy) {
+        case JANUS_LB_ROUND_ROBIN:
+            return "round_robin";
+        case JANUS_LB_WEIGHTED_ROUND_ROBIN:
+            return "weighted_round_robin";
+        case JANUS_LB_LEAST_CONN:
+            return "least_conn";
+        case JANUS_LB_IP_HASH:
+            return "ip_hash";
+        case JANUS_LB_RANDOM:
+            return "random";
+        default:
+            return NULL;
+    }
+}
+
+static bool janus_config_ascii_equal_ci(const char *left, size_t left_len, const char *right) {
+    size_t right_len = strlen(right);
+    size_t index;
+
+    if (left_len != right_len) {
+        return false;
+    }
+    for (index = 0; index < left_len; index++) {
+        unsigned char a = (unsigned char)left[index];
+        unsigned char b = (unsigned char)right[index];
+
+        if (a >= 'A' && a <= 'Z') {
+            a = (unsigned char)(a + ('a' - 'A'));
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = (unsigned char)(b + ('a' - 'A'));
+        }
+        if (a != b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool janus_lb_policy_parse(const char *name, size_t length, janus_lb_policy_t *out) {
+    if (name == NULL || out == NULL) {
+        return false;
+    }
+    if (janus_config_ascii_equal_ci(name, length, "round_robin")) {
+        *out = JANUS_LB_ROUND_ROBIN;
+    } else if (janus_config_ascii_equal_ci(name, length, "weighted_round_robin")) {
+        *out = JANUS_LB_WEIGHTED_ROUND_ROBIN;
+    } else if (janus_config_ascii_equal_ci(name, length, "least_conn")) {
+        *out = JANUS_LB_LEAST_CONN;
+    } else if (janus_config_ascii_equal_ci(name, length, "ip_hash")) {
+        *out = JANUS_LB_IP_HASH;
+    } else if (janus_config_ascii_equal_ci(name, length, "random")) {
+        *out = JANUS_LB_RANDOM;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool janus_config_parse_log_level(const char *name, size_t length, enum janus_log_level *out) {
+    if (name == NULL || out == NULL) {
+        return false;
+    }
+    if (janus_config_ascii_equal_ci(name, length, "none")) {
+        *out = JANUS_LOG_NONE;
+    } else if (janus_config_ascii_equal_ci(name, length, "error")) {
+        *out = JANUS_LOG_ERROR;
+    } else if (janus_config_ascii_equal_ci(name, length, "warn")) {
+        *out = JANUS_LOG_WARN;
+    } else if (janus_config_ascii_equal_ci(name, length, "info")) {
+        *out = JANUS_LOG_INFO;
+    } else if (janus_config_ascii_equal_ci(name, length, "debug")) {
+        *out = JANUS_LOG_DEBUG;
+    } else if (janus_config_ascii_equal_ci(name, length, "trace")) {
+        *out = JANUS_LOG_TRACE;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+const char *janus_config_log_level_name(enum janus_log_level level) {
+    return janus_log_level_name(level);
+}

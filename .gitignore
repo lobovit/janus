@@ -1,0 +1,101 @@
+# Prerequisites
+*.d
+
+# Object files
+*.o
+*.ko
+*.obj
+*.elf
+
+# Linker output
+*.ilk
+*.map
+*.exp
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Libraries
+*.lib
+*.a
+*.la
+*.lo
+
+# Shared objects (inc. Windows DLLs)
+*.dll
+*.so
+*.so.*
+*.dylib
+
+# Executables
+*.exe
+*.out
+*.app
+*.i*86
+*.x86_64
+*.hex
+
+# Debug files
+*.dSYM/
+*.su
+*.idb
+*.pdb
+
+# Kernel Module Compile Results
+*.mod*
+*.cmd
+.tmp_versions/
+modules.order
+Module.symvers
+Mkfile.old
+dkms.conf
+
+# debug information files
+*.dwo
+
+# Janus build output
+build/
+compile_commands.json
+coverage/
+*.gcda
+*.gcno
+*.gcov
+*.profraw
+*.profdata
+default.profraw
+*.plist
+.cache/
+
+# AI / LLM assistant artifacts
+AGENTS.md
+CLAUDE.md
+CLAUDE.local.md
+GEMINI.md
+.cursorrules
+.cursorignore
+.cursor/
+.claude/
+.opencode/
+.agents/
+.github/copilot-instructions.md
+.aider*
+.aiderignore
+.continue/
+.continueignore
+.windsurfrules
+.windsurf/
+.clinerules
+.cline/
+.roo/
+.roorules
+.codex/
+.copilot/
+.devin/
+.llm/
+*.llm
+llms.txt
+llms-full.txt
+.specstory/
+.qodo/
+.tabnine/

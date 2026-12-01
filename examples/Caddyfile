@@ -1,0 +1,22 @@
+{
+	admin 127.0.0.1:2019
+	workers 2
+	log {
+		level info
+		format json
+	}
+}
+
+:8080 {
+	respond "janus is running" 200
+}
+
+127.0.0.1:8081 {
+	reverse_proxy 127.0.0.1:9000 127.0.0.1:9001 {
+		lb_policy round_robin
+	}
+}
+
+127.0.0.1:8082/api/* {
+	reverse_proxy 127.0.0.1:9000
+}

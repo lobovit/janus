@@ -1,0 +1,129 @@
+#include "janus_test.h"
+#include "tests.h"
+
+#include <string.h>
+
+#include "janus/config/config.h"
+#include "janus/core/mem_pool.h"
+
+static int jt_caddy_load(janus_config_t *config, janus_pool_t *pool, const char *text,
+                         janus_error_t *error) {
+    janus_config_init(config, pool);
+    return janus_config_load(config, text, strlen(text), "caddyfile", error);
+}
+
+int test_caddyfile_basic(void) {
+    static const char text[] = "{\n"
+                               "    admin 127.0.0.1:2019\n"
+                               "    workers 4\n"
+                               "    log {\n"
+                               "        level debug\n"
+                               "        format json\n"
+                               "    }\n"
+                               "}\n"
+                               "\n"
+                               "example.com:8080 {\n"
+                               "    respond \"hello world\" 201\n"
+                               "}\n"
+                               "\n"
+                               ":9090 {\n"
+                               "    reverse_proxy 127.0.0.1:9000 127.0.0.1:9001 {\n"
+                               "        lb_policy least_conn\n"
+                               "    }\n"
+                               "}\n";
+    janus_pool_t *pool = janus_pool_create(0);
+    janus_config_t config;
+    janus_error_t error;
+    const janus_handler_config_t *handler;
+
+    JT_ASSERT_NOT_NULL(pool);
+    JT_ASSERT_EQ_I64(jt_caddy_load(&config, pool, text, &error), 0);
+    JT_ASSERT_STR_EQ(config.admin.listen, "127.0.0.1:2019");
+    JT_ASSERT_EQ_U64(config.workers, 4);
+    JT_ASSERT_EQ_I64(config.logging.level, JANUS_LOG_DEBUG);
+    JT_ASSERT(config.logging.json);
+    JT_ASSERT_EQ_U64(config.http.server_count, 2);
+
+    JT_ASSERT_STR_EQ(config.http.servers[0].listen[0], "example.com:8080");
+    JT_ASSERT_EQ_U64(config.http.servers[0].routes[0].match_count, 1);
+    JT_ASSERT_EQ_U64(config.http.servers[0].routes[0].matches[0].host_count, 1);
+    JT_ASSERT_STR_EQ(config.http.servers[0].routes[0].matches[0].hosts[0], "example.com");
+    handler = &config.http.servers[0].routes[0].handlers[0];
+    JT_ASSERT_EQ_I64(handler->type, JANUS_HANDLER_RESPOND);
+    JT_ASSERT_EQ_I64(handler->as.respond.status, 201);
+    JT_ASSERT_STR_EQ(handler->as.respond.body, "hello world");
+
+    JT_ASSERT_STR_EQ(config.http.servers[1].listen[0], ":9090");
+    JT_ASSERT_EQ_U64(config.http.servers[1].routes[0].match_count, 0);
+    handler = &config.http.servers[1].routes[0].handlers[0];
+    JT_ASSERT_EQ_I64(handler->type, JANUS_HANDLER_REVERSE_PROXY);
+    JT_ASSERT_EQ_I64(handler->as.reverse_proxy.lb_policy, JANUS_LB_LEAST_CONN);
+    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstream_count, 2);
+    JT_ASSERT_STR_EQ(handler->as.reverse_proxy.upstreams[1].address, "127.0.0.1:9001");
+
+    janus_pool_destroy(pool);
+    return 0;
+}
+
+int test_caddyfile_path_and_defaults(void) {
+    static const char path_text[] = "example.com/api/* {\n"
+                                    "    reverse_proxy 127.0.0.1:9000\n"
+                                    "}\n";
+    static const char defaults_text[] = "localhost:8080 {\n"
+                                        "    respond ok\n"
+                                        "}\n";
+    janus_pool_t *pool = janus_pool_create(0);
+    janus_config_t config;
+    janus_error_t error;
+    const janus_handler_config_t *handler;
+
+    JT_ASSERT_NOT_NULL(pool);
+    JT_ASSERT_EQ_I64(jt_caddy_load(&config, pool, path_text, &error), 0);
+    JT_ASSERT_STR_EQ(config.http.servers[0].listen[0], "example.com:80");
+    JT_ASSERT_STR_EQ(config.http.servers[0].routes[0].matches[0].hosts[0], "example.com");
+    JT_ASSERT_STR_EQ(config.http.servers[0].routes[0].matches[0].paths[0], "/api/*");
+
+    janus_pool_reset(pool);
+    JT_ASSERT_EQ_I64(jt_caddy_load(&config, pool, defaults_text, &error), 0);
+    JT_ASSERT_STR_EQ(config.admin.listen, "127.0.0.1:2019");
+    JT_ASSERT_EQ_U64(config.workers, 0);
+    JT_ASSERT_EQ_I64(config.logging.level, JANUS_LOG_INFO);
+    JT_ASSERT(!config.logging.json);
+    JT_ASSERT_STR_EQ(config.http.servers[0].listen[0], "localhost:8080");
+    handler = &config.http.servers[0].routes[0].handlers[0];
+    JT_ASSERT_EQ_I64(handler->type, JANUS_HANDLER_RESPOND);
+    JT_ASSERT_STR_EQ(handler->as.respond.body, "ok");
+    JT_ASSERT_EQ_I64(handler->as.respond.status, 200);
+
+    janus_pool_destroy(pool);
+    return 0;
+}
+
+int test_caddyfile_errors(void) {
+    static const char *const cases[] = {
+        "{\n    unknown value\n}\n",
+        "{\n    workers -1\n}\n:8080 {\n    respond ok\n}\n",
+        ":8080 {\n    unknown_directive value\n}\n",
+        ":8080 {\n    respond ok\n",
+        ":8080 {\n    reverse_proxy\n}\n",
+        ":8080 {\n    reverse_proxy 127.0.0.1:9000 {\n        unknown value\n    }\n}\n",
+        ":8080 {\n    respond ok 99\n}\n",
+        ":8080 {\n}\n",
+        "{ malformed\n",
+        "example.com {\n    respond \"unterminated\n}\n",
+    };
+    janus_pool_t *pool = janus_pool_create(0);
+    janus_config_t config;
+    janus_error_t error;
+    size_t index;
+
+    JT_ASSERT_NOT_NULL(pool);
+
+    for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+        JT_ASSERT(jt_caddy_load(&config, pool, cases[index], &error) != 0);
+        janus_pool_reset(pool);
+    }
+
+    janus_pool_destroy(pool);
+    return 0;
+}

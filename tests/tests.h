@@ -1,0 +1,81 @@
+#ifndef JANUS_TESTS_TESTS_H
+#define JANUS_TESTS_TESTS_H
+
+int test_error_set_clear(void);
+int test_error_strerror(void);
+
+int test_mem_pool_basic(void);
+int test_mem_pool_large(void);
+int test_mem_pool_calloc_overflow(void);
+int test_mem_pool_memalign(void);
+int test_mem_pool_reset(void);
+
+int test_buffer_append(void);
+int test_buffer_consume(void);
+int test_buffer_alias(void);
+int test_buffer_overflow(void);
+
+int test_net_listen_connect(void);
+int test_thread_mutex(void);
+
+int test_deadline_basic(void);
+
+int test_http_headers_basic(void);
+int test_http_headers_validation(void);
+int test_http_headers_tokens(void);
+
+int test_http_uri_origin(void);
+int test_http_uri_errors(void);
+int test_http_uri_absolute(void);
+int test_http_uri_limits_and_merge(void);
+int test_http_validate_host(void);
+
+int test_http_parser_basic(void);
+int test_http_parser_incremental(void);
+int test_http_parser_framing(void);
+int test_http_parser_absolute_connect_upgrade(void);
+int test_http_parser_errors(void);
+int test_http_parser_limits(void);
+
+int test_http_body_fixed(void);
+int test_http_body_chunked(void);
+int test_http_body_errors(void);
+int test_http_body_trailers(void);
+int test_http_body_pipeline(void);
+
+int test_http_response_content_length(void);
+int test_http_response_chunked(void);
+int test_http_response_head_and_204(void);
+int test_http_response_errors(void);
+int test_http_response_error_page(void);
+
+int test_http_hostile_table(void);
+int test_http_hostile_nul(void);
+
+int test_json_parse_basic(void);
+int test_json_errors(void);
+int test_json_unicode(void);
+int test_json_write(void);
+
+int test_config_valid(void);
+int test_config_respond_and_json(void);
+int test_config_errors(void);
+int test_config_file(void);
+
+int test_caddyfile_basic(void);
+int test_caddyfile_path_and_defaults(void);
+int test_caddyfile_errors(void);
+
+int test_router_matching(void);
+int test_router_wildcards_and_or(void);
+int test_router_no_routes(void);
+
+int test_connection_respond(void);
+int test_connection_keep_alive(void);
+int test_connection_body_and_errors(void);
+int test_connection_reverse_proxy_failure(void);
+int test_connection_reverse_proxy_success(void);
+int test_connection_reverse_proxy_chunked(void);
+int test_connection_reverse_proxy_keep_alive(void);
+
+#endif /* JANUS_TESTS_TESTS_H */

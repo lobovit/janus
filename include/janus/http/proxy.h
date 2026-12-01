@@ -1,0 +1,49 @@
+/*
+ * proxy.h - Streaming reverse proxy forwarding.
+ *
+ * The request body is buffered (bounded by the HTTP body limit) so it can be
+ * replayed with Content-Length. The upstream response is parsed, hop-by-hop
+ * headers are stripped, framing is normalized and the body is streamed to the
+ * client. Client keep-alive is preserved when the response is self-delimited.
+ */
+#ifndef JANUS_HTTP_PROXY_H
+#define JANUS_HTTP_PROXY_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "janus/config/config.h"
+#include "janus/core/buffer.h"
+#include "janus/core/error.h"
+#include "janus/core/log.h"
+#include "janus/core/mem_pool.h"
+#include "janus/http/request.h"
+#include "janus/platform/io.h"
+
+/**
+ * janus_http_proxy_request - Forward a request to an upstream and stream back.
+ * @config: reverse_proxy configuration (must contain at least one upstream).
+ * @request: parsed client request.
+ * @body: buffered decoded request body (may be NULL when length is zero).
+ * @body_length: request body length.
+ * @peer: optional client address for X-Forwarded-For.
+ * @client_io: client connection.
+ * @client_pool: pool used for response header copies.
+ * @client_output: client output buffer (must be empty on entry).
+ * @logger: optional logger.
+ * @status_out: receives the upstream status on success.
+ * @keep_alive_out: receives whether the client connection may be reused.
+ * @started_out: set true once client response headers were flushed.
+ * @error: optional error context.
+ *
+ * Return: 0 on success, negative errno on failure. When @started_out is true
+ * the caller must close the client connection instead of sending an error.
+ */
+int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
+                             const janus_http_request_t *request, const unsigned char *body,
+                             size_t body_length, const char *peer, janus_io_t *client_io,
+                             janus_pool_t *client_pool, janus_buffer_t *client_output,
+                             janus_logger_t *logger, int *status_out, bool *keep_alive_out,
+                             bool *started_out, janus_error_t *error);
+
+#endif /* JANUS_HTTP_PROXY_H */

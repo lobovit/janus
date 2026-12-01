@@ -1,0 +1,208 @@
+<p align="center">
+  <img src="assets/logo.png" alt="Janus" width="320">
+</p>
+
+<h1 align="center">Janus</h1>
+
+<p align="center">
+  A fast, strict, cross-platform reverse proxy and gateway written in C.
+</p>
+
+<p align="center">
+  <img alt="License: GPL v3" src="https://img.shields.io/badge/License-GPLv3-blue.svg">
+  <img alt="C11" src="https://img.shields.io/badge/C-C11-00599C.svg">
+  <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20BSD-lightgrey.svg">
+  <img alt="Status" src="https://img.shields.io/badge/status-pre--1.0-c9a24b.svg">
+</p>
+
+---
+
+Janus is a reverse proxy and gateway written in C. It follows NGINX's runtime
+model (worker threads, polling accept loops, pooled memory and streaming
+upstreams) and Caddy's configuration model (one canonical JSON document, a
+Caddyfile-like adapter, and validation before anything is applied).
+
+The request path rejects malformed or ambiguous input before it reaches a
+handler, and the proxy streams upstream responses instead of buffering them.
+
+## Why Janus
+
+| Feature | What it does |
+|---|---|
+| Strict default | Rejects request smuggling patterns, bounds headers and bodies, requires `Host`, normalizes URIs, and blocks path traversal. |
+| Streaming proxy | Parses and streams upstream responses with `Content-Length`, chunked or close-delimited framing. |
+| Client keep-alive | Keeps the client connection reusable when a proxied response is self-delimited. |
+| Safe framing | Strips hop-by-hop headers in both directions, including headers named by `Connection`. |
+| Load balancing | Supports round-robin, weighted, random and client-IP hash selection, with upstream failover. |
+| Two config styles | Accepts a Caddyfile-like syntax or canonical JSON with fail-closed validation. |
+| Cross-platform | Runs on Windows and POSIX with Clang or GCC, using shared listeners and a worker-thread runtime. |
+| Explicit errors | Uses negative errno values, and every limit and timeout is declared. |
+
+## Quick start
+
+Requirements: Clang, GNU Make, and a C11 runtime. GCC is supported as a fallback.
+
+```sh
+make
+make test
+
+./build/debug/janus validate --config examples/Caddyfile
+./build/debug/janus run      --config examples/Caddyfile
+```
+
+On Windows:
+
+```powershell
+.\build\debug\janus.exe run --config examples\Caddyfile
+```
+
+`janus run` starts the listeners and serves until `Ctrl+C` (or `SIGINT`/`SIGTERM`).
+
+## Configuration
+
+Janus accepts a Caddyfile-like file or a JSON document. Both are validated into
+the same internal model.
+
+### Caddyfile-like
+
+```caddyfile
+{
+    admin 127.0.0.1:2019
+    workers 2
+    log {
+        level info
+        format json
+    }
+}
+
+:8080 {
+    respond "janus is running" 200
+}
+
+127.0.0.1:8081/api/* {
+    reverse_proxy 127.0.0.1:9000 127.0.0.1:9001 {
+        lb_policy round_robin
+    }
+}
+```
+
+### Canonical JSON
+
+```json
+{
+  "workers": 2,
+  "admin": { "listen": "127.0.0.1:2019" },
+  "logging": { "level": "info", "format": "json" },
+  "apps": {
+    "http": {
+      "servers": [
+        {
+          "listen": ["127.0.0.1:8080"],
+          "routes": [
+            {
+              "match": [{ "path": ["/api/*"] }],
+              "handle": [
+                {
+                  "handler": "reverse_proxy",
+                  "upstreams": [
+                    { "address": "127.0.0.1:9000" },
+                    { "address": "127.0.0.1:9001", "weight": 2 }
+                  ],
+                  "lb_policy": "round_robin"
+                }
+              ]
+            },
+            {
+              "handle": [{ "handler": "respond", "body": "janus is running", "status": 200 }]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+Use `janus adapt` to see the canonical JSON for any supported input:
+
+```sh
+janus adapt --config examples/Caddyfile
+```
+
+## CLI
+
+| Command | What it does |
+|---|---|
+| `janus run --config <file>` | Validate and serve |
+| `janus validate --config <file>` | Parse and validate only |
+| `janus adapt --config <file>` | Print canonical JSON |
+| `janus version` / `janus help` | Identity and usage |
+
+Options: `--config`/`-c`, `--adapter`/`-a` (`json` or `caddyfile`). When the
+adapter is omitted, `.json` selects JSON and anything else selects Caddyfile.
+
+## How it works
+
+```text
+client
+  │
+  ▼
+listener(s)  ──►  worker threads  ──►  strict HTTP/1.1 parser
+                                          │
+                                          ▼
+                                      router (host/path/method)
+                                          │
+                          ┌───────────────┴───────────────┐
+                          ▼                               ▼
+                      respond                      reverse_proxy
+                                                          │
+                                                          ▼
+                                                      upstreams
+```
+
+Each worker thread owns a listener poll loop and handles one connection at a
+time. Request bodies are bounded and buffered; upstream responses stream back to
+the client. `workers` sets the worker count; `0` uses the hardware concurrency,
+capped at 32.
+
+## Security model
+
+- Strict parsing: duplicate `Host`/`Content-Length`/`Transfer-Encoding`,
+  `CL+TE`, obs-fold, bare CR/LF, NUL and control bytes are rejected.
+- Bounded resources: request line, header block, header count, body, chunk line
+  and trailers all have explicit limits.
+- Path safety: percent-decoding, dot-segment removal and root-escape rejection
+  happen once, in one place.
+- Response integrity: header names and values are validated before writing, and
+  handlers cannot inject framing headers.
+- Config validation: unknown fields, wrong types and empty collections are
+  rejected before runtime state is built.
+- Upstream hygiene: hop-by-hop fields and `Connection`-nominated headers are
+  removed, and `X-Forwarded-*` values are rebuilt instead of trusted.
+
+## Status
+
+Implemented:
+
+- Strict HTTP/1.1 request parsing, URI/host normalization, body decoding
+- Safe response writer and canonical error pages
+- JSON and Caddyfile-like configuration with validation and adaptation
+- First-match router with host, path and method matchers
+- Worker-thread runtime with shared listeners and signal shutdown
+- Streaming reverse proxy with keep-alive, hop-by-hop filtering, failover and
+  load-balancing selection
+
+Planned next:
+
+- Async event-driven connection handling per worker
+- Process-based master/worker with privilege separation and graceful reload
+- Upstream connection pooling and active/passive health checks
+- TLS
+
+## Development
+
+Build, test, style and contribution details live in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+GNU General Public License v3.0. See [LICENSE](LICENSE).

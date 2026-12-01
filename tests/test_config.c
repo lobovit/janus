@@ -1,0 +1,168 @@
+#include "janus_test.h"
+#include "tests.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "janus/config/config.h"
+#include "janus/core/buffer.h"
+#include "janus/core/mem_pool.h"
+
+static int jt_config_load(janus_config_t *config, janus_pool_t *pool, const char *text,
+                          const char *adapter, janus_error_t *error) {
+    janus_config_init(config, pool);
+    return janus_config_load(config, text, strlen(text), adapter, error);
+}
+
+int test_config_valid(void) {
+    static const char text[] = "{"
+                               "\"workers\":4,"
+                               "\"logging\":{\"level\":\"debug\",\"format\":\"json\"},"
+                               "\"apps\":{\"http\":{\"servers\":[{"
+                               "\"listen\":[\"127.0.0.1:8080\"],"
+                               "\"routes\":[{"
+                               "\"match\":[{\"host\":[\"Example.com\",\"*.example.org\"],"
+                               "\"path\":[\"/api/*\"],\"method\":[\"GET\",\"POST\"]}],"
+                               "\"handle\":[{\"handler\":\"reverse_proxy\","
+                               "\"upstreams\":[{\"address\":\"127.0.0.1:9000\",\"weight\":2}],"
+                               "\"lb_policy\":\"least_conn\"}]"
+                               "}]"
+                               "}]}}}";
+    janus_pool_t *pool = janus_pool_create(0);
+    janus_config_t config;
+    janus_error_t error;
+    const janus_server_config_t *server;
+    const janus_route_config_t *route;
+    const janus_handler_config_t *handler;
+
+    JT_ASSERT_NOT_NULL(pool);
+    JT_ASSERT_EQ_I64(jt_config_load(&config, pool, text, "json", &error), 0);
+    JT_ASSERT(config.has_http);
+    JT_ASSERT_EQ_U64(config.workers, 4);
+    JT_ASSERT_EQ_I64(config.logging.level, JANUS_LOG_DEBUG);
+    JT_ASSERT(config.logging.json);
+    JT_ASSERT_STR_EQ(config.admin.listen, "127.0.0.1:2019");
+    JT_ASSERT_EQ_U64(config.http.server_count, 1);
+
+    server = &config.http.servers[0];
+    JT_ASSERT_EQ_U64(server->listen_count, 1);
+    JT_ASSERT_STR_EQ(server->listen[0], "127.0.0.1:8080");
+    JT_ASSERT_EQ_U64(server->route_count, 1);
+
+    route = &server->routes[0];
+    JT_ASSERT_EQ_U64(route->match_count, 1);
+    JT_ASSERT_EQ_U64(route->matches[0].host_count, 2);
+    JT_ASSERT_STR_EQ(route->matches[0].hosts[0], "example.com");
+    JT_ASSERT_STR_EQ(route->matches[0].hosts[1], "*.example.org");
+    JT_ASSERT_STR_EQ(route->matches[0].paths[0], "/api/*");
+    JT_ASSERT_EQ_U64(route->matches[0].method_count, 2);
+    JT_ASSERT_STR_EQ(route->matches[0].methods[1], "POST");
+
+    JT_ASSERT_EQ_U64(route->handler_count, 1);
+    handler = &route->handlers[0];
+    JT_ASSERT_EQ_I64(handler->type, JANUS_HANDLER_REVERSE_PROXY);
+    JT_ASSERT_EQ_I64(handler->as.reverse_proxy.lb_policy, JANUS_LB_LEAST_CONN);
+    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstream_count, 1);
+    JT_ASSERT_STR_EQ(handler->as.reverse_proxy.upstreams[0].address, "127.0.0.1:9000");
+    JT_ASSERT_STR_EQ(handler->as.reverse_proxy.upstreams[0].host, "127.0.0.1");
+    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstreams[0].port, 9000);
+    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstreams[0].weight, 2);
+
+    janus_pool_destroy(pool);
+    return 0;
+}
+
+int test_config_respond_and_json(void) {
+    static const char text[] =
+        "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\":8080\"],"
+        "\"routes\":[{\"handle\":[{\"handler\":\"respond\",\"body\":\"hello\",\"status\":201}]}]}"
+        "]}}}";
+    janus_pool_t *pool = janus_pool_create(0);
+    janus_config_t config;
+    janus_error_t error;
+    janus_buffer_t output;
+    const janus_handler_config_t *handler;
+
+    JT_ASSERT_NOT_NULL(pool);
+    JT_ASSERT_EQ_I64(jt_config_load(&config, pool, text, "json", &error), 0);
+    JT_ASSERT_EQ_U64(config.http.server_count, 1);
+    JT_ASSERT_EQ_U64(config.http.servers[0].routes[0].match_count, 0);
+    handler = &config.http.servers[0].routes[0].handlers[0];
+    JT_ASSERT_EQ_I64(handler->type, JANUS_HANDLER_RESPOND);
+    JT_ASSERT_EQ_I64(handler->as.respond.status, 201);
+    JT_ASSERT_STR_EQ(handler->as.respond.body, "hello");
+
+    JT_ASSERT_EQ_I64(janus_buffer_init(&output, 0), 0);
+    JT_ASSERT_EQ_I64(janus_config_to_json(&config, &output, false), 0);
+    JT_ASSERT(janus_buffer_length(&output) > 0);
+    janus_buffer_free(&output);
+
+    janus_pool_destroy(pool);
+    return 0;
+}
+
+int test_config_errors(void) {
+    static const char *const cases[] = {
+        "[]",
+        "{\"unknown\":1}",
+        "{\"workers\":-1}",
+        "{\"workers\":1025}",
+        "{\"workers\":\"four\"}",
+        "{\"apps\":{\"http\":{\"servers\":[]}}}",
+        "{\"apps\":{\"http\":{\"servers\":[{\"routes\":[]}]}}}",
+        "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1\"],\"routes\":[{\"handle\":["
+        "{\"handler\":\"respond\"}]}]}]}}}",
+        "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1:8080\"],\"routes\":[{"
+        "\"handle\":["
+        "{\"handler\":\"missing\"}]}]}]}}}",
+        "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1:8080\"],\"routes\":[{"
+        "\"handle\":["
+        "{\"handler\":\"respond\",\"status\":199}]}]}]}}}",
+        "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1:8080\"],\"routes\":[{\"match\":"
+        "[],"
+        "\"handle\":[{\"handler\":\"respond\"}]}]}]}}}",
+        "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1:8080\"],\"routes\":[{"
+        "\"handle\":[]}]}]}}}",
+        "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1:8080\"],\"routes\":[{"
+        "\"handle\":["
+        "{\"handler\":\"reverse_proxy\",\"upstreams\":[{\"address\":\"127.0.0.1\"}]}]}]}]}}}",
+        "{\"logging\":{\"level\":\"bogus\"}}",
+    };
+    janus_pool_t *pool = janus_pool_create(0);
+    janus_config_t config;
+    janus_error_t error;
+    size_t index;
+
+    JT_ASSERT_NOT_NULL(pool);
+
+    for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+        JT_ASSERT(jt_config_load(&config, pool, cases[index], "json", &error) != 0);
+        janus_pool_reset(pool);
+    }
+
+    janus_pool_destroy(pool);
+    return 0;
+}
+
+int test_config_file(void) {
+    static const char text[] = "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\":8080\"],"
+                               "\"routes\":[{\"handle\":[{\"handler\":\"respond\"}]}]}]}}}";
+    const char *path = "build/test_config_file.json";
+    FILE *file = fopen(path, "wb");
+    janus_pool_t *pool = janus_pool_create(0);
+    janus_config_t config;
+    janus_error_t error;
+
+    JT_ASSERT_NOT_NULL(pool);
+    JT_ASSERT_NOT_NULL(file);
+    JT_ASSERT_EQ_U64(fwrite(text, 1, strlen(text), file), strlen(text));
+    JT_ASSERT_EQ_I64(fclose(file), 0);
+
+    janus_config_init(&config, pool);
+    JT_ASSERT_EQ_I64(janus_config_load_file(&config, path, "json", &error), 0);
+    JT_ASSERT(config.has_http);
+    (void)remove(path);
+
+    janus_pool_destroy(pool);
+    return 0;
+}
