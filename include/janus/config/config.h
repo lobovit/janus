@@ -18,6 +18,19 @@
 #include "janus/core/error.h"
 #include "janus/core/log.h"
 #include "janus/core/mem_pool.h"
+#include "janus/http/limits.h"
+
+#define JANUS_MAX_WORKERS 32
+#define JANUS_DEFAULT_ADMIN_LISTEN "127.0.0.1:2019"
+#define JANUS_DEFAULT_CLIENT_IDLE_MS 30000u
+#define JANUS_DEFAULT_UPSTREAM_CONNECT_MS 30000u
+#define JANUS_DEFAULT_UPSTREAM_IO_MS 30000u
+#define JANUS_DEFAULT_POOL_IDLE_MS 30000u
+#define JANUS_DEFAULT_POLL_INTERVAL_MS 500u
+#define JANUS_DEFAULT_BACKLOG 128u
+#define JANUS_DEFAULT_MAX_IDLE_PER_UPSTREAM 16u
+#define JANUS_DEFAULT_MAX_IDLE_TOTAL 128u
+#define JANUS_DEFAULT_MAX_UPSTREAM_HEADER_BYTES 65536u
 
 typedef enum janus_lb_policy {
     JANUS_LB_ROUND_ROBIN = 0,
@@ -109,12 +122,30 @@ typedef struct janus_logging_config {
     bool json;
 } janus_logging_config_t;
 
+typedef struct janus_timeout_config {
+    uint32_t client_idle_ms;
+    uint32_t upstream_connect_ms;
+    uint32_t upstream_io_ms;
+    uint32_t pool_idle_ms;
+    uint32_t poll_interval_ms;
+} janus_timeout_config_t;
+
+typedef struct janus_proxy_config {
+    uint32_t backlog;
+    uint32_t max_idle_per_upstream;
+    uint32_t max_idle_total;
+    uint32_t max_upstream_header_bytes;
+} janus_proxy_config_t;
+
 typedef struct janus_config {
     janus_pool_t *pool;
     const janus_json_value_t *document;
     janus_admin_config_t admin;
     janus_logging_config_t logging;
     janus_http_app_config_t http;
+    janus_http_limits_t limits;
+    janus_timeout_config_t timeouts;
+    janus_proxy_config_t proxy;
     size_t workers;
     bool has_http;
 } janus_config_t;

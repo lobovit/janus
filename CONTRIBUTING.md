@@ -117,7 +117,8 @@ technical reason.
 - **Load-balancing policy:** add the config enum/parser and the selection function
   in the proxy; always keep failover behavior.
 - **Config adapter:** emit canonical JSON and let the typed validator be the
-  single source of truth. Unknown directives/fields must be rejected.
+  single source of truth. Unknown directives/fields must be rejected. Runtime
+  tuning belongs in `limits`, `timeouts` or `proxy`, not in C literals.
 - **Platform code:** provide both POSIX and Windows implementations or a guarded
   fallback; keep public headers free of platform headers where practical.
 

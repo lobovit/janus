@@ -20,6 +20,16 @@ int test_caddyfile_basic(void) {
                                "        level debug\n"
                                "        format json\n"
                                "    }\n"
+                               "    limits {\n"
+                               "        max_body_bytes 2048\n"
+                               "        merge_slashes false\n"
+                               "    }\n"
+                               "    timeouts {\n"
+                               "        client_idle_ms 1000\n"
+                               "    }\n"
+                               "    proxy {\n"
+                               "        backlog 64\n"
+                               "    }\n"
                                "}\n"
                                "\n"
                                "example.com:8080 {\n"
@@ -47,6 +57,10 @@ int test_caddyfile_basic(void) {
     JT_ASSERT_EQ_U64(config.workers, 4);
     JT_ASSERT_EQ_I64(config.logging.level, JANUS_LOG_DEBUG);
     JT_ASSERT(config.logging.json);
+    JT_ASSERT_EQ_U64(config.limits.max_body_bytes, 2048);
+    JT_ASSERT(!config.limits.merge_slashes);
+    JT_ASSERT_EQ_U64(config.timeouts.client_idle_ms, 1000);
+    JT_ASSERT_EQ_U64(config.proxy.backlog, 64);
     JT_ASSERT_EQ_U64(config.http.server_count, 2);
 
     JT_ASSERT_STR_EQ(config.http.servers[0].listen[0], "example.com:8080");

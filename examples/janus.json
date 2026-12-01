@@ -7,6 +7,23 @@
     "level": "info",
     "format": "json"
   },
+  "limits": {
+    "max_body_bytes": 1048576,
+    "max_header_bytes": 16384
+  },
+  "timeouts": {
+    "client_idle_ms": 30000,
+    "upstream_connect_ms": 30000,
+    "upstream_io_ms": 30000,
+    "pool_idle_ms": 30000,
+    "poll_interval_ms": 500
+  },
+  "proxy": {
+    "backlog": 128,
+    "max_idle_per_upstream": 16,
+    "max_idle_total": 128,
+    "max_upstream_header_bytes": 65536
+  },
   "apps": {
     "http": {
       "servers": [

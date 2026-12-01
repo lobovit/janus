@@ -80,6 +80,23 @@ the same internal model.
         level info
         format json
     }
+    limits {
+        max_body_bytes 1048576
+        max_header_bytes 16384
+    }
+    timeouts {
+        client_idle_ms 30000
+        upstream_connect_ms 30000
+        upstream_io_ms 30000
+        pool_idle_ms 30000
+        poll_interval_ms 500
+    }
+    proxy {
+        backlog 128
+        max_idle_per_upstream 16
+        max_idle_total 128
+        max_upstream_header_bytes 65536
+    }
 }
 
 :8080 {
@@ -109,6 +126,24 @@ the same internal model.
   "workers": 2,
   "admin": { "listen": "127.0.0.1:2019" },
   "logging": { "level": "info", "format": "json" },
+  "limits": {
+    "max_request_line": 8192,
+    "max_header_bytes": 16384,
+    "max_body_bytes": 1048576
+  },
+  "timeouts": {
+    "client_idle_ms": 30000,
+    "upstream_connect_ms": 30000,
+    "upstream_io_ms": 30000,
+    "pool_idle_ms": 30000,
+    "poll_interval_ms": 500
+  },
+  "proxy": {
+    "backlog": 128,
+    "max_idle_per_upstream": 16,
+    "max_idle_total": 128,
+    "max_upstream_header_bytes": 65536
+  },
   "apps": {
     "http": {
       "servers": [
@@ -149,6 +184,8 @@ the same internal model.
 }
 ```
 
+`limits`, `timeouts` and `proxy` tune parser bounds, socket/pool deadlines and
+listener/pool sizing. Every value shown above is also the built-in default.
 `max_fails` and `fail_timeout_ms` tune passive health per upstream. `retries`
 allows retrying idempotent requests when an upstream fails before the client
 response starts. `health_uri` enables active HTTP probes; `health_interval_ms`

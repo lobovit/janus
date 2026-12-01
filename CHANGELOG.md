@@ -27,5 +27,7 @@ pre-1.0 convention that breaking changes bump the minor version.
 - Optional TLS 1.2+ client termination with OpenSSL (`make TLS=1`).
 - POSIX `SIGHUP` config reload; invalid reloads keep the running config.
 - Table-driven CLI parsing with per-command help and inline option values.
+- Runtime-configurable HTTP limits, client/upstream/pool timeouts, listener
+  backlog and upstream pool sizing via `limits`, `timeouts` and `proxy` blocks.
 - Linux and Windows CI, ASan/UBSan coverage, clang-tidy/static analysis and
   libFuzzer smoke targets.

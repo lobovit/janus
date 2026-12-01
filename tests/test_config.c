@@ -17,6 +17,14 @@ static int jt_config_load(janus_config_t *config, janus_pool_t *pool, const char
 int test_config_valid(void) {
     static const char text[] = "{"
                                "\"workers\":4,"
+                               "\"limits\":{\"max_request_line\":4096,\"max_header_bytes\":8192,"
+                               "\"max_body_bytes\":2048,\"allow_underscore_headers\":true,"
+                               "\"merge_slashes\":false},"
+                               "\"timeouts\":{\"client_idle_ms\":1000,\"upstream_connect_ms\":500,"
+                               "\"upstream_io_ms\":700,\"pool_idle_ms\":900,"
+                               "\"poll_interval_ms\":50},"
+                               "\"proxy\":{\"backlog\":64,\"max_idle_per_upstream\":4,"
+                               "\"max_idle_total\":8,\"max_upstream_header_bytes\":32768},"
                                "\"logging\":{\"level\":\"debug\",\"format\":\"json\"},"
                                "\"apps\":{\"http\":{\"servers\":[{"
                                "\"listen\":[\"127.0.0.1:8080\"],"
@@ -45,6 +53,20 @@ int test_config_valid(void) {
     JT_ASSERT_EQ_U64(config.workers, 4);
     JT_ASSERT_EQ_I64(config.logging.level, JANUS_LOG_DEBUG);
     JT_ASSERT(config.logging.json);
+    JT_ASSERT_EQ_U64(config.limits.max_request_line, 4096);
+    JT_ASSERT_EQ_U64(config.limits.max_header_bytes, 8192);
+    JT_ASSERT_EQ_U64(config.limits.max_body_bytes, 2048);
+    JT_ASSERT(config.limits.allow_underscore_headers);
+    JT_ASSERT(!config.limits.merge_slashes);
+    JT_ASSERT_EQ_U64(config.timeouts.client_idle_ms, 1000);
+    JT_ASSERT_EQ_U64(config.timeouts.upstream_connect_ms, 500);
+    JT_ASSERT_EQ_U64(config.timeouts.upstream_io_ms, 700);
+    JT_ASSERT_EQ_U64(config.timeouts.pool_idle_ms, 900);
+    JT_ASSERT_EQ_U64(config.timeouts.poll_interval_ms, 50);
+    JT_ASSERT_EQ_U64(config.proxy.backlog, 64);
+    JT_ASSERT_EQ_U64(config.proxy.max_idle_per_upstream, 4);
+    JT_ASSERT_EQ_U64(config.proxy.max_idle_total, 8);
+    JT_ASSERT_EQ_U64(config.proxy.max_upstream_header_bytes, 32768);
     JT_ASSERT_STR_EQ(config.admin.listen, "127.0.0.1:2019");
     JT_ASSERT_EQ_U64(config.http.server_count, 1);
 
@@ -119,6 +141,7 @@ int test_config_errors(void) {
         "[]",
         "{\"unknown\":1}",
         "{\"workers\":-1}",
+        "{\"workers\":33}",
         "{\"workers\":1025}",
         "{\"workers\":\"four\"}",
         "{\"apps\":{\"http\":{\"servers\":[]}}}",

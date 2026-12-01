@@ -20,12 +20,6 @@
 #include <poll.h>
 #endif
 
-enum {
-    JANUS_SERVER_POLL_TIMEOUT_MS = 500,
-    JANUS_SERVER_BACKLOG = 128,
-    JANUS_SERVER_IO_TIMEOUT_MS = 30000,
-};
-
 typedef struct janus_server_listener {
     janus_socket_t fd;
     const janus_server_config_t *server;
@@ -238,6 +232,9 @@ typedef struct janus_server_worker {
     size_t listener_count;
     janus_server_poll_entry_t *poll_entries;
     janus_logger_t *logger;
+    const janus_http_limits_t *limits;
+    uint32_t poll_timeout_ms;
+    uint32_t client_timeout_ms;
     int result;
 } janus_server_worker_t;
 
@@ -256,7 +253,7 @@ static int janus_server_worker_main(void *argument) {
 
         janus_error_clear(&poll_error);
         polled = janus_server_poll(worker->poll_entries, worker->listener_count,
-                                   JANUS_SERVER_POLL_TIMEOUT_MS, &poll_error);
+                                   (int)worker->poll_timeout_ms, &poll_error);
         if (polled < 0) {
             worker->result = -1;
             janus_server_stop_requested = 1;
@@ -305,8 +302,8 @@ static int janus_server_worker_main(void *argument) {
 
                 (void)janus_net_set_nonblocking(client, false);
                 (void)janus_net_set_nodelay(client, true);
-                (void)janus_net_set_recv_timeout(client, JANUS_SERVER_IO_TIMEOUT_MS);
-                (void)janus_net_set_send_timeout(client, JANUS_SERVER_IO_TIMEOUT_MS);
+                (void)janus_net_set_recv_timeout(client, worker->client_timeout_ms);
+                (void)janus_net_set_send_timeout(client, worker->client_timeout_ms);
 
                 janus_io_init(&io, client);
 #if defined(JANUS_TLS)
@@ -327,9 +324,9 @@ static int janus_server_worker_main(void *argument) {
                 }
 #endif
                 janus_error_clear(&connection_error);
-                if (janus_http_connection_serve(worker->listeners[index].server,
-                                                worker->listeners[index].router, &io, peer,
-                                                worker->logger, NULL, &connection_error) != 0 &&
+                if (janus_http_connection_serve(
+                        worker->listeners[index].server, worker->listeners[index].router, &io, peer,
+                        worker->logger, worker->limits, &connection_error) != 0 &&
                     worker->logger != NULL) {
                     JANUS_LOG_WARN(worker->logger, "http", "connection error: %s",
                                    connection_error.message);
@@ -411,7 +408,7 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
             }
 
             janus_error_clear(&local_error);
-            if (janus_net_listen(host, port, JANUS_SERVER_BACKLOG, &fd, &local_error) != 0) {
+            if (janus_net_listen(host, port, (int)config->proxy.backlog, &fd, &local_error) != 0) {
                 JANUS_ERROR_SET(error, local_error.code, "failed to listen on %s: %s",
                                 server->listen[listen_index], local_error.message);
                 janus_server_close_listeners(listeners, listener_index);
@@ -462,6 +459,7 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
     janus_server_stop_requested = 0;
     janus_server_reload_requested = 0;
     janus_server_install_signals();
+    janus_http_proxy_set_runtime(config);
 
     {
         janus_error_t health_error;
@@ -479,8 +477,8 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
 
         worker_count = hardware > 0u ? (size_t)hardware : 1u;
     }
-    if (worker_count > 32u) {
-        worker_count = 32u;
+    if (worker_count > JANUS_MAX_WORKERS) {
+        worker_count = JANUS_MAX_WORKERS;
     }
     if (worker_count < 1u) {
         worker_count = 1u;
@@ -500,6 +498,9 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
         workers[worker_index].listeners = listeners;
         workers[worker_index].listener_count = listener_index;
         workers[worker_index].logger = logger;
+        workers[worker_index].limits = &config->limits;
+        workers[worker_index].poll_timeout_ms = config->timeouts.poll_interval_ms;
+        workers[worker_index].client_timeout_ms = config->timeouts.client_idle_ms;
         workers[worker_index].result = 0;
         workers[worker_index].poll_entries = (janus_server_poll_entry_t *)janus_pool_calloc(
             config->pool, listener_index, sizeof(*workers[worker_index].poll_entries));

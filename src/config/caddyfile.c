@@ -2,8 +2,12 @@
 
 #include <errno.h>
 #include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+#include "janus/config/config.h"
 
 enum {
     JANUS_CADDY_TOKEN_CAP = 4096,
@@ -737,9 +741,173 @@ static int janus_caddy_parse_site(janus_caddy_parser_t *parser, const char *list
     return janus_caddy_append(parser, "]}", sizeof("]}") - 1u);
 }
 
+typedef enum janus_caddy_setting_type {
+    JANUS_CADDY_SETTING_SIZE = 0,
+    JANUS_CADDY_SETTING_U32,
+    JANUS_CADDY_SETTING_BOOL,
+} janus_caddy_setting_type_t;
+
+typedef struct janus_caddy_setting {
+    const char *name;
+    janus_caddy_setting_type_t type;
+    size_t offset;
+    uint64_t min_value;
+    uint64_t max_value;
+} janus_caddy_setting_t;
+
+static const janus_caddy_setting_t janus_caddy_limits_settings[] = {
+    {"max_request_line", JANUS_CADDY_SETTING_SIZE,
+     offsetof(janus_config_t, limits.max_request_line), 1, UINT64_MAX},
+    {"max_uri_length", JANUS_CADDY_SETTING_SIZE, offsetof(janus_config_t, limits.max_uri_length), 1,
+     UINT64_MAX},
+    {"max_header_line", JANUS_CADDY_SETTING_SIZE, offsetof(janus_config_t, limits.max_header_line),
+     1, UINT64_MAX},
+    {"max_header_bytes", JANUS_CADDY_SETTING_SIZE,
+     offsetof(janus_config_t, limits.max_header_bytes), 1, UINT64_MAX},
+    {"max_header_count", JANUS_CADDY_SETTING_SIZE,
+     offsetof(janus_config_t, limits.max_header_count), 1, UINT64_MAX},
+    {"max_method_length", JANUS_CADDY_SETTING_SIZE,
+     offsetof(janus_config_t, limits.max_method_length), 1, UINT64_MAX},
+    {"max_host_length", JANUS_CADDY_SETTING_SIZE, offsetof(janus_config_t, limits.max_host_length),
+     1, UINT64_MAX},
+    {"max_body_bytes", JANUS_CADDY_SETTING_SIZE, offsetof(janus_config_t, limits.max_body_bytes), 1,
+     UINT64_MAX},
+    {"max_chunk_line", JANUS_CADDY_SETTING_SIZE, offsetof(janus_config_t, limits.max_chunk_line), 1,
+     UINT64_MAX},
+    {"max_trailer_bytes", JANUS_CADDY_SETTING_SIZE,
+     offsetof(janus_config_t, limits.max_trailer_bytes), 1, UINT64_MAX},
+    {"max_trailer_count", JANUS_CADDY_SETTING_SIZE,
+     offsetof(janus_config_t, limits.max_trailer_count), 1, UINT64_MAX},
+    {"allow_underscore_headers", JANUS_CADDY_SETTING_BOOL,
+     offsetof(janus_config_t, limits.allow_underscore_headers), 0, 0},
+    {"merge_slashes", JANUS_CADDY_SETTING_BOOL, offsetof(janus_config_t, limits.merge_slashes), 0,
+     0},
+};
+
+static const janus_caddy_setting_t janus_caddy_timeout_settings[] = {
+    {"client_idle_ms", JANUS_CADDY_SETTING_U32, offsetof(janus_config_t, timeouts.client_idle_ms),
+     100, 3600000},
+    {"upstream_connect_ms", JANUS_CADDY_SETTING_U32,
+     offsetof(janus_config_t, timeouts.upstream_connect_ms), 100, 60000},
+    {"upstream_io_ms", JANUS_CADDY_SETTING_U32, offsetof(janus_config_t, timeouts.upstream_io_ms),
+     100, 600000},
+    {"pool_idle_ms", JANUS_CADDY_SETTING_U32, offsetof(janus_config_t, timeouts.pool_idle_ms), 100,
+     3600000},
+    {"poll_interval_ms", JANUS_CADDY_SETTING_U32,
+     offsetof(janus_config_t, timeouts.poll_interval_ms), 10, 5000},
+};
+
+static const janus_caddy_setting_t janus_caddy_proxy_settings[] = {
+    {"backlog", JANUS_CADDY_SETTING_U32, offsetof(janus_config_t, proxy.backlog), 1, 65535},
+    {"max_idle_per_upstream", JANUS_CADDY_SETTING_U32,
+     offsetof(janus_config_t, proxy.max_idle_per_upstream), 0, 1024},
+    {"max_idle_total", JANUS_CADDY_SETTING_U32, offsetof(janus_config_t, proxy.max_idle_total), 0,
+     65536},
+    {"max_upstream_header_bytes", JANUS_CADDY_SETTING_U32,
+     offsetof(janus_config_t, proxy.max_upstream_header_bytes), 1024, 1048576},
+};
+
+static int janus_caddy_parse_setting_block(janus_caddy_parser_t *parser, const char *block_name,
+                                           const janus_caddy_setting_t *settings,
+                                           size_t setting_count, janus_config_t *config) {
+    janus_caddy_token_t token;
+
+    if (janus_caddy_expect(parser, JANUS_CADDY_TOKEN_LBRACE, &token) != 0) {
+        return -1;
+    }
+    for (;;) {
+        janus_caddy_token_t key;
+        janus_caddy_token_t value;
+        const janus_caddy_setting_t *setting = NULL;
+        size_t index;
+
+        if (janus_caddy_skip_newlines(parser) != 0) {
+            return -1;
+        }
+        if (janus_caddy_peek(parser, &token) != 0) {
+            return -1;
+        }
+        if (token.type == JANUS_CADDY_TOKEN_RBRACE) {
+            return janus_caddy_next(parser, &token);
+        }
+        if (token.type != JANUS_CADDY_TOKEN_VALUE) {
+            return janus_caddy_fail(parser, token.line, token.column, "expected %s option",
+                                    block_name);
+        }
+        if (janus_caddy_next(parser, &key) != 0) {
+            return -1;
+        }
+        for (index = 0; index < setting_count; index++) {
+            if (strlen(settings[index].name) == key.length &&
+                memcmp(settings[index].name, key.text, key.length) == 0) {
+                setting = &settings[index];
+                break;
+            }
+        }
+        if (setting == NULL) {
+            return janus_caddy_fail(parser, key.line, key.column, "unknown %s option '%.*s'",
+                                    block_name, (int)key.length, key.text);
+        }
+        if (janus_caddy_read_value(parser, &value, true) != 1) {
+            return -1;
+        }
+        if (setting->type == JANUS_CADDY_SETTING_BOOL) {
+            bool parsed;
+
+            if (value.length == 4 && memcmp(value.text, "true", 4) == 0) {
+                parsed = true;
+            } else if (value.length == 5 && memcmp(value.text, "false", 5) == 0) {
+                parsed = false;
+            } else {
+                return janus_caddy_fail(parser, value.line, value.column,
+                                        "%s must be true or false", setting->name);
+            }
+            *(bool *)((char *)config + setting->offset) = parsed;
+        } else {
+            uint64_t parsed = 0;
+            size_t value_index;
+
+            if (value.length == 0) {
+                return janus_caddy_fail(parser, value.line, value.column, "%s requires a value",
+                                        setting->name);
+            }
+            for (value_index = 0; value_index < value.length; value_index++) {
+                unsigned char byte = (unsigned char)value.text[value_index];
+                uint64_t digit;
+
+                if (byte < '0' || byte > '9') {
+                    return janus_caddy_fail(parser, value.line, value.column,
+                                            "%s must be a non-negative integer", setting->name);
+                }
+                digit = (uint64_t)(byte - '0');
+                if (parsed > (UINT64_MAX - digit) / 10u) {
+                    return janus_caddy_fail(parser, value.line, value.column, "%s is too large",
+                                            setting->name);
+                }
+                parsed = (parsed * 10u) + digit;
+            }
+            if (parsed < setting->min_value || parsed > setting->max_value) {
+                return janus_caddy_fail(parser, value.line, value.column, "%s out of range",
+                                        setting->name);
+            }
+            if (setting->type == JANUS_CADDY_SETTING_SIZE) {
+                if (parsed > (uint64_t)SIZE_MAX) {
+                    return janus_caddy_fail(parser, value.line, value.column, "%s is too large",
+                                            setting->name);
+                }
+                *(size_t *)((char *)config + setting->offset) = (size_t)parsed;
+            } else {
+                *(uint32_t *)((char *)config + setting->offset) = (uint32_t)parsed;
+            }
+        }
+        if (janus_caddy_consume_line_end(parser) != 0) {
+            return -1;
+        }
+    }
+}
 static int janus_caddy_parse_global(janus_caddy_parser_t *parser, char *admin, size_t *admin_len,
                                     char *level, size_t *level_len, char *format,
-                                    size_t *format_len, int *workers) {
+                                    size_t *format_len, int *workers, janus_config_t *settings) {
     janus_caddy_token_t token;
 
     if (janus_caddy_expect(parser, JANUS_CADDY_TOKEN_LBRACE, &token) != 0) {
@@ -853,13 +1021,34 @@ static int janus_caddy_parse_global(janus_caddy_parser_t *parser, char *admin, s
                                             "invalid workers value");
                 }
                 parsed = (parsed * 10) + (int)(byte - '0');
-                if (parsed > 1024) {
+                if (parsed > JANUS_MAX_WORKERS) {
                     return janus_caddy_fail(parser, value.line, value.column,
                                             "workers out of range");
                 }
             }
             *workers = parsed;
             if (janus_caddy_consume_line_end(parser) != 0) {
+                return -1;
+            }
+        } else if (token.length == 6 && memcmp(token.text, "limits", 6) == 0) {
+            if (janus_caddy_parse_setting_block(parser, "limits", janus_caddy_limits_settings,
+                                                sizeof(janus_caddy_limits_settings) /
+                                                    sizeof(janus_caddy_limits_settings[0]),
+                                                settings) != 0) {
+                return -1;
+            }
+        } else if (token.length == 8 && memcmp(token.text, "timeouts", 8) == 0) {
+            if (janus_caddy_parse_setting_block(parser, "timeouts", janus_caddy_timeout_settings,
+                                                sizeof(janus_caddy_timeout_settings) /
+                                                    sizeof(janus_caddy_timeout_settings[0]),
+                                                settings) != 0) {
+                return -1;
+            }
+        } else if (token.length == 5 && memcmp(token.text, "proxy", 5) == 0) {
+            if (janus_caddy_parse_setting_block(parser, "proxy", janus_caddy_proxy_settings,
+                                                sizeof(janus_caddy_proxy_settings) /
+                                                    sizeof(janus_caddy_proxy_settings[0]),
+                                                settings) != 0) {
                 return -1;
             }
         } else {
@@ -869,19 +1058,95 @@ static int janus_caddy_parse_global(janus_caddy_parser_t *parser, char *admin, s
     }
 }
 
+static int janus_caddy_write_runtime_settings(janus_caddy_parser_t *parser,
+                                              const janus_config_t *settings) {
+    if (janus_caddy_append(parser, "\"limits\":{\"max_request_line\":",
+                           sizeof("\"limits\":{\"max_request_line\":") - 1u) != 0 ||
+        janus_caddy_appendf(parser, "%zu", settings->limits.max_request_line) != 0 ||
+        janus_caddy_append(parser, ",\"max_uri_length\":", sizeof(",\"max_uri_length\":") - 1u) !=
+            0 ||
+        janus_caddy_appendf(parser, "%zu", settings->limits.max_uri_length) != 0 ||
+        janus_caddy_append(parser, ",\"max_header_line\":", sizeof(",\"max_header_line\":") - 1u) !=
+            0 ||
+        janus_caddy_appendf(parser, "%zu", settings->limits.max_header_line) != 0 ||
+        janus_caddy_append(parser,
+                           ",\"max_header_bytes\":", sizeof(",\"max_header_bytes\":") - 1u) != 0 ||
+        janus_caddy_appendf(parser, "%zu", settings->limits.max_header_bytes) != 0 ||
+        janus_caddy_append(parser,
+                           ",\"max_header_count\":", sizeof(",\"max_header_count\":") - 1u) != 0 ||
+        janus_caddy_appendf(parser, "%zu", settings->limits.max_header_count) != 0 ||
+        janus_caddy_append(
+            parser, ",\"max_method_length\":", sizeof(",\"max_method_length\":") - 1u) != 0 ||
+        janus_caddy_appendf(parser, "%zu", settings->limits.max_method_length) != 0 ||
+        janus_caddy_append(parser, ",\"max_host_length\":", sizeof(",\"max_host_length\":") - 1u) !=
+            0 ||
+        janus_caddy_appendf(parser, "%zu", settings->limits.max_host_length) != 0 ||
+        janus_caddy_append(parser, ",\"max_body_bytes\":", sizeof(",\"max_body_bytes\":") - 1u) !=
+            0 ||
+        janus_caddy_appendf(parser, "%zu", settings->limits.max_body_bytes) != 0 ||
+        janus_caddy_append(parser, ",\"max_chunk_line\":", sizeof(",\"max_chunk_line\":") - 1u) !=
+            0 ||
+        janus_caddy_appendf(parser, "%zu", settings->limits.max_chunk_line) != 0 ||
+        janus_caddy_append(
+            parser, ",\"max_trailer_bytes\":", sizeof(",\"max_trailer_bytes\":") - 1u) != 0 ||
+        janus_caddy_appendf(parser, "%zu", settings->limits.max_trailer_bytes) != 0 ||
+        janus_caddy_append(
+            parser, ",\"max_trailer_count\":", sizeof(",\"max_trailer_count\":") - 1u) != 0 ||
+        janus_caddy_appendf(parser, "%zu", settings->limits.max_trailer_count) != 0 ||
+        janus_caddy_append(parser, ",\"allow_underscore_headers\":",
+                           sizeof(",\"allow_underscore_headers\":") - 1u) != 0 ||
+        janus_caddy_append(parser, settings->limits.allow_underscore_headers ? "true" : "false",
+                           settings->limits.allow_underscore_headers ? 4u : 5u) != 0 ||
+        janus_caddy_append(parser, ",\"merge_slashes\":", sizeof(",\"merge_slashes\":") - 1u) !=
+            0 ||
+        janus_caddy_append(parser, settings->limits.merge_slashes ? "true" : "false",
+                           settings->limits.merge_slashes ? 4u : 5u) != 0 ||
+        janus_caddy_append(parser, "},\"timeouts\":{\"client_idle_ms\":",
+                           sizeof("},\"timeouts\":{\"client_idle_ms\":") - 1u) != 0 ||
+        janus_caddy_appendf(parser, "%u", settings->timeouts.client_idle_ms) != 0 ||
+        janus_caddy_append(
+            parser, ",\"upstream_connect_ms\":", sizeof(",\"upstream_connect_ms\":") - 1u) != 0 ||
+        janus_caddy_appendf(parser, "%u", settings->timeouts.upstream_connect_ms) != 0 ||
+        janus_caddy_append(parser, ",\"upstream_io_ms\":", sizeof(",\"upstream_io_ms\":") - 1u) !=
+            0 ||
+        janus_caddy_appendf(parser, "%u", settings->timeouts.upstream_io_ms) != 0 ||
+        janus_caddy_append(parser, ",\"pool_idle_ms\":", sizeof(",\"pool_idle_ms\":") - 1u) != 0 ||
+        janus_caddy_appendf(parser, "%u", settings->timeouts.pool_idle_ms) != 0 ||
+        janus_caddy_append(parser,
+                           ",\"poll_interval_ms\":", sizeof(",\"poll_interval_ms\":") - 1u) != 0 ||
+        janus_caddy_appendf(parser, "%u", settings->timeouts.poll_interval_ms) != 0 ||
+        janus_caddy_append(
+            parser, "},\"proxy\":{\"backlog\":", sizeof("},\"proxy\":{\"backlog\":") - 1u) != 0 ||
+        janus_caddy_appendf(parser, "%u", settings->proxy.backlog) != 0 ||
+        janus_caddy_append(parser, ",\"max_idle_per_upstream\":",
+                           sizeof(",\"max_idle_per_upstream\":") - 1u) != 0 ||
+        janus_caddy_appendf(parser, "%u", settings->proxy.max_idle_per_upstream) != 0 ||
+        janus_caddy_append(parser, ",\"max_idle_total\":", sizeof(",\"max_idle_total\":") - 1u) !=
+            0 ||
+        janus_caddy_appendf(parser, "%u", settings->proxy.max_idle_total) != 0 ||
+        janus_caddy_append(parser, ",\"max_upstream_header_bytes\":",
+                           sizeof(",\"max_upstream_header_bytes\":") - 1u) != 0 ||
+        janus_caddy_appendf(parser, "%u", settings->proxy.max_upstream_header_bytes) != 0 ||
+        janus_caddy_append(parser, "},", sizeof("},") - 1u) != 0) {
+        return -1;
+    }
+    return 0;
+}
 int janus_caddyfile_to_json(const char *text, size_t length, const janus_json_limits_t *limits,
                             janus_buffer_t *output, janus_error_t *error) {
     janus_caddy_parser_t parser;
     janus_caddy_token_t token;
-    char admin[256] = "127.0.0.1:2019";
-    size_t admin_len = sizeof("127.0.0.1:2019") - 1u;
+    char admin[256] = JANUS_DEFAULT_ADMIN_LISTEN;
+    size_t admin_len = sizeof(JANUS_DEFAULT_ADMIN_LISTEN) - 1u;
     char level[32] = "info";
     size_t level_len = sizeof("info") - 1u;
     char format[16] = "text";
     size_t format_len = sizeof("text") - 1u;
     int workers = 0;
+    janus_config_t settings;
     bool first_server = true;
 
+    janus_config_init(&settings, NULL);
     (void)limits;
 
     if (text == NULL || output == NULL) {
@@ -907,7 +1172,7 @@ int janus_caddyfile_to_json(const char *text, size_t length, const janus_json_li
     }
     if (token.type == JANUS_CADDY_TOKEN_LBRACE) {
         if (janus_caddy_parse_global(&parser, admin, &admin_len, level, &level_len, format,
-                                     &format_len, &workers) != 0) {
+                                     &format_len, &workers, &settings) != 0) {
             return -1;
         }
     }
@@ -919,8 +1184,10 @@ int janus_caddyfile_to_json(const char *text, size_t length, const janus_json_li
         janus_caddy_append_string(&parser, level, level_len) != 0 ||
         janus_caddy_append(&parser, ",\"format\":", sizeof(",\"format\":") - 1u) != 0 ||
         janus_caddy_append_string(&parser, format, format_len) != 0 ||
-        janus_caddy_append(&parser, "},\"apps\":{\"http\":{\"servers\":[",
-                           sizeof("},\"apps\":{\"http\":{\"servers\":[") - 1u) != 0) {
+        janus_caddy_append(&parser, "},", sizeof("},") - 1u) != 0 ||
+        janus_caddy_write_runtime_settings(&parser, &settings) != 0 ||
+        janus_caddy_append(&parser, "\"apps\":{\"http\":{\"servers\":[",
+                           sizeof("\"apps\":{\"http\":{\"servers\":[") - 1u) != 0) {
         return -1;
     }
 

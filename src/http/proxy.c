@@ -16,12 +16,22 @@
 #include "janus/platform/thread.h"
 
 enum {
-    JANUS_PROXY_MAX_HEADER_BYTES = 65536,
     JANUS_PROXY_READ_CHUNK = 8192,
-    JANUS_PROXY_IO_TIMEOUT_MS = 30000,
-    JANUS_PROXY_MAX_IDLE_PER_UPSTREAM = 16,
-    JANUS_PROXY_MAX_IDLE_TOTAL = 128,
-    JANUS_PROXY_IDLE_TIMEOUT_MS = 30000,
+};
+
+typedef struct janus_proxy_runtime {
+    uint32_t connect_timeout_ms;
+    uint32_t io_timeout_ms;
+    uint32_t pool_idle_ms;
+    uint32_t max_idle_per_upstream;
+    uint32_t max_idle_total;
+    uint32_t max_upstream_header_bytes;
+} janus_proxy_runtime_t;
+
+static janus_proxy_runtime_t janus_proxy_runtime = {
+    JANUS_DEFAULT_UPSTREAM_CONNECT_MS, JANUS_DEFAULT_UPSTREAM_IO_MS,
+    JANUS_DEFAULT_POOL_IDLE_MS,        JANUS_DEFAULT_MAX_IDLE_PER_UPSTREAM,
+    JANUS_DEFAULT_MAX_IDLE_TOTAL,      JANUS_DEFAULT_MAX_UPSTREAM_HEADER_BYTES,
 };
 
 static atomic_uint janus_proxy_round_robin;
@@ -80,6 +90,25 @@ static void janus_proxy_lock_acquire(void) {
 
 static void janus_proxy_lock_release(void) {
     atomic_flag_clear_explicit(&janus_proxy_lock, memory_order_release);
+}
+
+void janus_http_proxy_set_runtime(const janus_config_t *config) {
+    if (config == NULL) {
+        janus_proxy_runtime.connect_timeout_ms = JANUS_DEFAULT_UPSTREAM_CONNECT_MS;
+        janus_proxy_runtime.io_timeout_ms = JANUS_DEFAULT_UPSTREAM_IO_MS;
+        janus_proxy_runtime.pool_idle_ms = JANUS_DEFAULT_POOL_IDLE_MS;
+        janus_proxy_runtime.max_idle_per_upstream = JANUS_DEFAULT_MAX_IDLE_PER_UPSTREAM;
+        janus_proxy_runtime.max_idle_total = JANUS_DEFAULT_MAX_IDLE_TOTAL;
+        janus_proxy_runtime.max_upstream_header_bytes = JANUS_DEFAULT_MAX_UPSTREAM_HEADER_BYTES;
+        return;
+    }
+
+    janus_proxy_runtime.connect_timeout_ms = config->timeouts.upstream_connect_ms;
+    janus_proxy_runtime.io_timeout_ms = config->timeouts.upstream_io_ms;
+    janus_proxy_runtime.pool_idle_ms = config->timeouts.pool_idle_ms;
+    janus_proxy_runtime.max_idle_per_upstream = config->proxy.max_idle_per_upstream;
+    janus_proxy_runtime.max_idle_total = config->proxy.max_idle_total;
+    janus_proxy_runtime.max_upstream_header_bytes = config->proxy.max_upstream_header_bytes;
 }
 
 static janus_proxy_health_entry_t *
@@ -157,7 +186,7 @@ static bool janus_proxy_pool_acquire(const janus_upstream_config_t *upstream,
                                      janus_socket_t *fd_out) {
     janus_proxy_pool_entry_t **link;
     uint64_t now = janus_monotonic_ns();
-    uint64_t timeout_ns = (uint64_t)JANUS_PROXY_IDLE_TIMEOUT_MS * 1000000ULL;
+    uint64_t timeout_ns = (uint64_t)janus_proxy_runtime.pool_idle_ms * 1000000ULL;
 
     janus_proxy_lock_acquire();
     link = &janus_proxy_pool;
@@ -203,7 +232,7 @@ static void janus_proxy_pool_release(const janus_upstream_config_t *upstream, ja
     }
 
     janus_proxy_lock_acquire();
-    if (janus_proxy_pool_count >= JANUS_PROXY_MAX_IDLE_TOTAL) {
+    if (janus_proxy_pool_count >= janus_proxy_runtime.max_idle_total) {
         janus_proxy_lock_release();
         janus_net_close(fd);
         return;
@@ -218,7 +247,7 @@ static void janus_proxy_pool_release(const janus_upstream_config_t *upstream, ja
             }
         }
     }
-    if (per_upstream >= JANUS_PROXY_MAX_IDLE_PER_UPSTREAM) {
+    if (per_upstream >= janus_proxy_runtime.max_idle_per_upstream) {
         janus_proxy_lock_release();
         janus_net_close(fd);
         return;
@@ -599,7 +628,7 @@ static int janus_proxy_read_headers(janus_io_t *io, janus_buffer_t *input, janus
             return 0;
         }
 
-        if (length > JANUS_PROXY_MAX_HEADER_BYTES) {
+        if (length > janus_proxy_runtime.max_upstream_header_bytes) {
             JANUS_ERROR_SET(error, -E2BIG, "upstream response header block too large");
             return -E2BIG;
         }
@@ -934,8 +963,8 @@ static int janus_proxy_connect_one(const janus_upstream_config_t *upstream, janu
         *fd_out = fd;
         *from_pool_out = true;
         (void)janus_net_set_nodelay(fd, true);
-        (void)janus_net_set_recv_timeout(fd, JANUS_PROXY_IO_TIMEOUT_MS);
-        (void)janus_net_set_send_timeout(fd, JANUS_PROXY_IO_TIMEOUT_MS);
+        (void)janus_net_set_recv_timeout(fd, janus_proxy_runtime.io_timeout_ms);
+        (void)janus_net_set_send_timeout(fd, janus_proxy_runtime.io_timeout_ms);
         return 0;
     }
 
@@ -951,15 +980,20 @@ static int janus_proxy_connect_one(const janus_upstream_config_t *upstream, janu
     }
 
     janus_error_clear(&local_error);
-    result = janus_net_connect(host, upstream->port, false, &fd, &local_error);
+    result = janus_net_connect(host, upstream->port, true, &fd, &local_error);
+    if (result == -EINPROGRESS) {
+        result = janus_net_wait_connected(fd, janus_proxy_runtime.connect_timeout_ms, &local_error);
+    }
     if (result != 0) {
+        janus_net_close(fd);
         JANUS_ERROR_SET(error, result, "upstream connect failed: %s", local_error.message);
         return result;
     }
 
+    (void)janus_net_set_nonblocking(fd, false);
     (void)janus_net_set_nodelay(fd, true);
-    (void)janus_net_set_recv_timeout(fd, JANUS_PROXY_IO_TIMEOUT_MS);
-    (void)janus_net_set_send_timeout(fd, JANUS_PROXY_IO_TIMEOUT_MS);
+    (void)janus_net_set_recv_timeout(fd, janus_proxy_runtime.io_timeout_ms);
+    (void)janus_net_set_send_timeout(fd, janus_proxy_runtime.io_timeout_ms);
     *fd_out = fd;
     *from_pool_out = false;
     return 0;

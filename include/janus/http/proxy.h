@@ -47,6 +47,12 @@ int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
                              bool *started_out, janus_error_t *error);
 
 /**
+ * janus_http_proxy_set_runtime - Apply timeouts and pool limits from config.
+ * @config: loaded configuration; NULL restores defaults.
+ */
+void janus_http_proxy_set_runtime(const janus_config_t *config);
+
+/**
  * janus_http_proxy_start_health - Start active HTTP health checks.
  * @config: loaded configuration.
  * @logger: optional logger for state transitions.

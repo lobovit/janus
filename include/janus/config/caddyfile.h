@@ -18,8 +18,9 @@
  * @output: destination buffer (appended).
  * @error: optional error context.
  *
- * Supported subset: optional global block with `admin` and `log`, then site
- * blocks with `respond` and `reverse_proxy` directives.
+ * Supported subset: optional global block with `admin`, `log`, `workers`,
+ * `limits`, `timeouts` and `proxy`, then site blocks with `tls`, `respond` and
+ * `reverse_proxy` directives.
  *
  * Return: 0 on success, negative errno on failure.
  */
