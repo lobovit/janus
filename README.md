@@ -36,7 +36,7 @@ handler, and the proxy streams upstream responses instead of buffering them.
 | Safe framing | Strips hop-by-hop headers in both directions, including headers named by `Connection`. |
 | Load balancing | Supports round-robin, weighted, random and client-IP hash selection, with upstream failover. |
 | Upstream pooling | Reuses idle upstream connections and discards stale sockets before a request. |
-| Passive health | Ejects failing upstreams for a configurable window and retries idempotent requests. |
+| Health checks | Passive failure ejection plus optional active HTTP probes, with idempotent retries. |
 | Two config styles | Accepts a Caddyfile-like syntax or canonical JSON with fail-closed validation. |
 | Cross-platform | Runs on Windows and POSIX with Clang or GCC, using shared listeners and a worker-thread runtime. |
 | Explicit errors | Uses negative errno values, and every limit and timeout is declared. |
@@ -44,10 +44,12 @@ handler, and the proxy streams upstream responses instead of buffering them.
 ## Quick start
 
 Requirements: Clang, GNU Make, and a C11 runtime. GCC is supported as a fallback.
+Client TLS is optional and needs OpenSSL; build it with `make TLS=1`.
 
 ```sh
 make
 make test
+make TLS=1                  # optional: OpenSSL client TLS termination
 
 ./build/debug/janus validate --config examples/Caddyfile
 ./build/debug/janus run      --config examples/Caddyfile
@@ -86,7 +88,15 @@ the same internal model.
     reverse_proxy 127.0.0.1:9000 127.0.0.1:9001 {
         lb_policy round_robin
         lb_retries 2
+        health_uri /healthz
+        health_interval_ms 10000
+        health_timeout_ms 2000
     }
+}
+
+:8443 {
+    tls certs/site.pem certs/site-key.pem
+    respond "secure" 200
 }
 ```
 
@@ -102,6 +112,7 @@ the same internal model.
       "servers": [
         {
           "listen": ["127.0.0.1:8080"],
+          "tls": { "cert": "certs/site.pem", "key": "certs/site-key.pem" },
           "routes": [
             {
               "match": [{ "path": ["/api/*"] }],
@@ -118,7 +129,10 @@ the same internal model.
                     }
                   ],
                   "lb_policy": "round_robin",
-                  "retries": 2
+                  "retries": 2,
+                  "health_uri": "/healthz",
+                  "health_interval_ms": 10000,
+                  "health_timeout_ms": 2000
                 }
               ]
             },
@@ -135,8 +149,12 @@ the same internal model.
 
 `max_fails` and `fail_timeout_ms` tune passive health per upstream. `retries`
 allows retrying idempotent requests when an upstream fails before the client
-response starts. Idle upstream connections are reused automatically and are
-never shared across workers without locking.
+response starts. `health_uri` enables active HTTP probes; `health_interval_ms`
+and `health_timeout_ms` control their cadence and deadline. The `tls` block
+enables TLS 1.2+ termination on that server's listeners; certificates are
+loaded at startup. Upstream connections are still plaintext. Idle upstream
+connections are reused automatically and are never shared across workers
+without locking.
 
 Use `janus adapt` to see the canonical JSON for any supported input:
 
@@ -192,6 +210,8 @@ capped at 32.
   handlers cannot inject framing headers.
 - Config validation: unknown fields, wrong types and empty collections are
   rejected before runtime state is built.
+- TLS: optional listener termination with TLS 1.2+; certificates are verified
+  as a matching pair before listeners start.
 - Upstream hygiene: hop-by-hop fields and `Connection`-nominated headers are
   removed, and `X-Forwarded-*` values are rebuilt instead of trusted.
 
@@ -205,19 +225,22 @@ Implemented:
 - First-match router with host, path and method matchers
 - Worker-thread runtime with shared listeners and signal shutdown
 - Streaming reverse proxy with keep-alive, connection pooling, passive health,
-  idempotent retries, hop-by-hop filtering, failover and load-balancing
-  selection
+  active HTTP health probes, idempotent retries, hop-by-hop filtering, failover
+  and load-balancing selection
+- Optional TLS 1.2+ client termination with OpenSSL (`make TLS=1`)
 
 Planned next:
 
 - Async event-driven connection handling per worker
 - Process-based master/worker with privilege separation and graceful reload
-- Active health checks and xDS-style discovery
-- TLS
+- xDS-style discovery
+- Upstream TLS and automatic certificate management
 
 ## Development
 
 Build, test, style and contribution details live in [CONTRIBUTING.md](CONTRIBUTING.md).
+Release history and unreleased changes live in [CHANGELOG.md](CHANGELOG.md).
+Tagged releases are built by `.github/workflows/release.yml` with TLS enabled.
 
 ## License
 

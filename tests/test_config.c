@@ -26,8 +26,11 @@ int test_config_valid(void) {
                                "\"handle\":[{\"handler\":\"reverse_proxy\","
                                "\"upstreams\":[{\"address\":\"127.0.0.1:9000\",\"weight\":2,"
                                "\"max_fails\":4,\"fail_timeout_ms\":2500}],"
-                               "\"lb_policy\":\"least_conn\",\"retries\":2}]"
+                               "\"lb_policy\":\"least_conn\",\"retries\":2,"
+                               "\"health_uri\":\"/health\",\"health_interval_ms\":5000,"
+                               "\"health_timeout_ms\":1000}]"
                                "}]"
+                               ",\"tls\":{\"cert\":\"cert.pem\",\"key\":\"key.pem\"}"
                                "}]}}}";
     janus_pool_t *pool = janus_pool_create(0);
     janus_config_t config;
@@ -49,6 +52,9 @@ int test_config_valid(void) {
     JT_ASSERT_EQ_U64(server->listen_count, 1);
     JT_ASSERT_STR_EQ(server->listen[0], "127.0.0.1:8080");
     JT_ASSERT_EQ_U64(server->route_count, 1);
+    JT_ASSERT(server->tls_enabled);
+    JT_ASSERT_STR_EQ(server->tls_cert, "cert.pem");
+    JT_ASSERT_STR_EQ(server->tls_key, "key.pem");
 
     route = &server->routes[0];
     JT_ASSERT_EQ_U64(route->match_count, 1);
@@ -71,6 +77,9 @@ int test_config_valid(void) {
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstreams[0].max_fails, 4);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstreams[0].fail_timeout_ms, 2500);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.retries, 2);
+    JT_ASSERT_STR_EQ(handler->as.reverse_proxy.health_uri, "/health");
+    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.health_interval_ms, 5000);
+    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.health_timeout_ms, 1000);
 
     janus_pool_destroy(pool);
     return 0;
@@ -130,6 +139,13 @@ int test_config_errors(void) {
         "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1:8080\"],\"routes\":[{"
         "\"handle\":["
         "{\"handler\":\"reverse_proxy\",\"upstreams\":[{\"address\":\"127.0.0.1\"}]}]}]}]}}}",
+        "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1:8080\"],\"routes\":[{"
+        "\"handle\":["
+        "{\"handler\":\"reverse_proxy\",\"upstreams\":[{\"address\":\"127.0.0.1:9000\"}],"
+        "\"health_uri\":\"health\"}]}]}]}}}",
+        "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1:8080\"],\"routes\":[{"
+        "\"handle\":["
+        "{\"handler\":\"respond\"}]}],\"tls\":{\"cert\":\"cert.pem\"}}]}}}",
         "{\"logging\":{\"level\":\"bogus\"}}",
     };
     janus_pool_t *pool = janus_pool_create(0);

@@ -562,6 +562,73 @@ int janus_net_connect(const char *host, uint16_t port, bool nonblocking, janus_s
     return last_error;
 }
 
+int janus_net_wait_connected(janus_socket_t fd, uint32_t timeout_ms, janus_error_t *err) {
+    int error_code = 0;
+
+    if (!janus_net_is_valid(fd)) {
+        JANUS_ERROR_SET(err, -EBADF, "socket is not valid");
+        return -EBADF;
+    }
+
+#if defined(_WIN32)
+    {
+        WSAPOLLFD descriptor;
+        int result;
+        int length = (int)sizeof(error_code);
+
+        descriptor.fd = (SOCKET)fd;
+        descriptor.events = POLLWRNORM;
+        descriptor.revents = 0;
+        result = WSAPoll(&descriptor, 1, (int)timeout_ms);
+        if (result == 0) {
+            JANUS_ERROR_SET(err, -ETIMEDOUT, "connect timed out");
+            return -ETIMEDOUT;
+        }
+        if (result == SOCKET_ERROR) {
+            return janus_net_last_error();
+        }
+        if (getsockopt((SOCKET)fd, SOL_SOCKET, SO_ERROR, (char *)&error_code, &length) != 0) {
+            return janus_net_last_error();
+        }
+        if (error_code != 0) {
+            int mapped = janus_net_map_wsa_error(error_code);
+
+            JANUS_ERROR_SET(err, mapped, "connect failed");
+            return mapped;
+        }
+    }
+#else
+    {
+        struct pollfd descriptor;
+        int result;
+        socklen_t length = (socklen_t)sizeof(error_code);
+
+        descriptor.fd = fd;
+        descriptor.events = POLLOUT;
+        descriptor.revents = 0;
+        result = poll(&descriptor, 1, (int)timeout_ms);
+        if (result == 0) {
+            JANUS_ERROR_SET(err, -ETIMEDOUT, "connect timed out");
+            return -ETIMEDOUT;
+        }
+        if (result < 0) {
+            JANUS_ERROR_SET(err, -errno, "connect poll failed");
+            return -errno;
+        }
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error_code, &length) != 0) {
+            JANUS_ERROR_SET(err, -errno, "connect status failed");
+            return -errno;
+        }
+        if (error_code != 0) {
+            JANUS_ERROR_SET(err, -error_code, "connect failed");
+            return -error_code;
+        }
+    }
+#endif
+
+    return 0;
+}
+
 int janus_net_local_port(janus_socket_t fd, uint16_t *out_port, janus_error_t *err) {
     struct sockaddr_storage address;
 

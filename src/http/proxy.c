@@ -13,6 +13,7 @@
 #include "janus/http/method.h"
 #include "janus/http/response.h"
 #include "janus/platform/net.h"
+#include "janus/platform/thread.h"
 
 enum {
     JANUS_PROXY_MAX_HEADER_BYTES = 65536,
@@ -50,9 +51,27 @@ typedef struct janus_proxy_health_entry {
     struct janus_proxy_health_entry *next;
 } janus_proxy_health_entry_t;
 
+typedef struct janus_proxy_health_target {
+    const janus_upstream_config_t *upstream;
+    const char *uri;
+    size_t uri_len;
+    uint32_t interval_ms;
+    uint32_t timeout_ms;
+    uint64_t next_probe_ns;
+    int last_state;
+    struct janus_proxy_health_target *next;
+} janus_proxy_health_target_t;
+
 static janus_proxy_pool_entry_t *janus_proxy_pool;
 static size_t janus_proxy_pool_count;
 static janus_proxy_health_entry_t *janus_proxy_health;
+static janus_proxy_health_target_t *janus_proxy_health_targets;
+static janus_thread_t janus_proxy_health_thread;
+static janus_logger_t *janus_proxy_health_logger;
+static atomic_bool janus_proxy_health_stop;
+static bool janus_proxy_health_running;
+
+void janus_http_proxy_stop_health(void);
 
 static void janus_proxy_lock_acquire(void) {
     while (atomic_flag_test_and_set_explicit(&janus_proxy_lock, memory_order_acquire)) {
@@ -223,6 +242,8 @@ static void janus_proxy_pool_release(const janus_upstream_config_t *upstream, ja
 void janus_http_proxy_shutdown(void) {
     janus_proxy_pool_entry_t *pool_entry;
     janus_proxy_health_entry_t *health_entry;
+
+    janus_http_proxy_stop_health();
 
     janus_proxy_lock_acquire();
     pool_entry = janus_proxy_pool;
@@ -986,7 +1007,7 @@ static int janus_proxy_connect_upstreams(const janus_reverse_proxy_config_t *con
 static int janus_proxy_build_request(const janus_http_request_t *request,
                                      const janus_upstream_config_t *upstream,
                                      const unsigned char *body, size_t body_length,
-                                     const char *peer, janus_buffer_t *output,
+                                     const char *peer, bool client_tls, janus_buffer_t *output,
                                      janus_error_t *error) {
     const janus_http_header_t *header;
     const char *method = request->method_name;
@@ -1072,9 +1093,13 @@ static int janus_proxy_build_request(const janus_http_request_t *request,
             goto overflow;
         }
     }
-    if (janus_buffer_append(output, "X-Forwarded-Proto: http\r\n",
-                            sizeof("X-Forwarded-Proto: http\r\n") - 1u) != 0) {
-        goto overflow;
+    {
+        const char *proto =
+            client_tls ? "X-Forwarded-Proto: https\r\n" : "X-Forwarded-Proto: http\r\n";
+
+        if (janus_buffer_append(output, proto, strlen(proto)) != 0) {
+            goto overflow;
+        }
     }
     if (request->host != NULL && request->host_len > 0) {
         if (janus_buffer_append(output, "X-Forwarded-Host: ", sizeof("X-Forwarded-Host: ") - 1u) !=
@@ -1209,8 +1234,8 @@ int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
         }
         (void)from_pool;
 
-        result =
-            janus_proxy_build_request(request, upstream, body, body_length, peer, &outgoing, error);
+        result = janus_proxy_build_request(request, upstream, body, body_length, peer,
+                                           client_io->tls != NULL, &outgoing, error);
         if (result != 0) {
             break;
         }
@@ -1302,4 +1327,273 @@ out:
         janus_buffer_free(&outgoing);
     }
     return result;
+}
+
+static int janus_proxy_health_probe(const janus_upstream_config_t *upstream, const char *uri,
+                                    size_t uri_len, uint32_t timeout_ms, janus_error_t *error) {
+    char connect_host[256];
+    char request[4096];
+    unsigned char response[4096];
+    const char *host = upstream->host;
+    janus_socket_t fd = JANUS_INVALID_SOCKET;
+    janus_io_t io;
+    janus_error_t local_error;
+    size_t used = 0;
+    int written;
+    int result;
+
+    if (upstream->host_len >= 2u && upstream->host[0] == '[' &&
+        upstream->host[upstream->host_len - 1u] == ']') {
+        if (upstream->host_len - 1u > sizeof(connect_host)) {
+            JANUS_ERROR_SET(error, -EINVAL, "health probe host too long");
+            return -EINVAL;
+        }
+        memcpy(connect_host, upstream->host + 1, upstream->host_len - 2u);
+        connect_host[upstream->host_len - 2u] = '\0';
+        host = connect_host;
+    }
+
+    janus_error_clear(&local_error);
+    result = janus_net_connect(host, upstream->port, true, &fd, &local_error);
+    if (result == -EINPROGRESS) {
+        result = janus_net_wait_connected(fd, timeout_ms, &local_error);
+    }
+    if (result != 0) {
+        janus_net_close(fd);
+        JANUS_ERROR_SET(error, result, "health probe connect failed: %s", local_error.message);
+        return result;
+    }
+
+    (void)janus_net_set_nonblocking(fd, false);
+    (void)janus_net_set_nodelay(fd, true);
+    (void)janus_net_set_recv_timeout(fd, timeout_ms);
+    (void)janus_net_set_send_timeout(fd, timeout_ms);
+
+    written = snprintf(request, sizeof(request),
+                       "GET %.*s HTTP/1.1\r\nHost: %.*s\r\nConnection: close\r\n"
+                       "User-Agent: janus-health\r\n\r\n",
+                       (int)uri_len, uri, (int)upstream->address_len, upstream->address);
+    if (written < 0 || (size_t)written >= sizeof(request)) {
+        janus_net_close(fd);
+        JANUS_ERROR_SET(error, -E2BIG, "health probe request too long");
+        return -E2BIG;
+    }
+
+    janus_io_init(&io, fd);
+    result =
+        janus_proxy_write_all(&io, (const unsigned char *)request, (size_t)written, &local_error);
+    if (result == 0) {
+        for (;;) {
+            size_t bytes_read = 0;
+
+            janus_error_clear(&local_error);
+            result = janus_io_read(&io, response + used, sizeof(response) - used, &bytes_read);
+            if (result != 0) {
+                break;
+            }
+            if (bytes_read == 0) {
+                result = -ECONNRESET;
+                break;
+            }
+            used += bytes_read;
+            if (memchr(response, '\n', used) != NULL || used == sizeof(response)) {
+                break;
+            }
+        }
+    }
+
+    janus_net_close(fd);
+
+    if (result != 0) {
+        JANUS_ERROR_SET(error, result, "health probe failed: %s", local_error.message);
+        return result;
+    }
+
+    {
+        const unsigned char *space;
+        int status = 0;
+        size_t index;
+
+        if (used < 12u || memcmp(response, "HTTP/1.", 7) != 0) {
+            JANUS_ERROR_SET(error, -EIO, "health probe returned an invalid status line");
+            return -EIO;
+        }
+        space = (const unsigned char *)memchr(response, ' ', used);
+        if (space == NULL || (size_t)(space - response) + 4u > used) {
+            JANUS_ERROR_SET(error, -EIO, "health probe returned an invalid status line");
+            return -EIO;
+        }
+        for (index = 1; index <= 3u; index++) {
+            unsigned char byte = space[index];
+
+            if (byte < '0' || byte > '9') {
+                JANUS_ERROR_SET(error, -EIO, "health probe returned an invalid status code");
+                return -EIO;
+            }
+            status = (status * 10) + (int)(byte - '0');
+        }
+        if (status < 200 || status >= 400) {
+            JANUS_ERROR_SET(error, -EIO, "health probe status %d", status);
+            return -EIO;
+        }
+    }
+
+    return 0;
+}
+
+static int janus_proxy_health_main(void *argument) {
+    (void)argument;
+
+    while (!atomic_load_explicit(&janus_proxy_health_stop, memory_order_acquire)) {
+        janus_proxy_health_target_t *target;
+        uint64_t now = janus_monotonic_ns();
+        uint64_t wait_ns = 500000000ULL;
+
+        for (target = janus_proxy_health_targets; target != NULL; target = target->next) {
+            if (now >= target->next_probe_ns) {
+                janus_error_t probe_error;
+                int ok;
+
+                janus_error_clear(&probe_error);
+                ok = janus_proxy_health_probe(target->upstream, target->uri, target->uri_len,
+                                              target->timeout_ms, &probe_error) == 0;
+                janus_proxy_health_record(target->upstream, ok);
+                if (ok != target->last_state) {
+                    if (janus_proxy_health_logger != NULL) {
+                        if (ok) {
+                            JANUS_LOG_INFO(
+                                janus_proxy_health_logger, "health", "upstream %.*s is healthy",
+                                (int)target->upstream->address_len, target->upstream->address);
+                        } else {
+                            JANUS_LOG_WARN(janus_proxy_health_logger, "health",
+                                           "upstream %.*s failed health check: %s",
+                                           (int)target->upstream->address_len,
+                                           target->upstream->address, probe_error.message);
+                        }
+                    }
+                    target->last_state = ok;
+                }
+                target->next_probe_ns =
+                    janus_monotonic_ns() + ((uint64_t)target->interval_ms * 1000000ULL);
+            }
+            if (target->next_probe_ns > now) {
+                uint64_t remaining = target->next_probe_ns - now;
+
+                if (remaining < wait_ns) {
+                    wait_ns = remaining;
+                }
+            } else {
+                wait_ns = 10000000ULL;
+            }
+        }
+
+        {
+            uint32_t sleep_ms = (uint32_t)((wait_ns + 999999ULL) / 1000000ULL);
+
+            if (sleep_ms > 500u) {
+                sleep_ms = 500u;
+            }
+            if (sleep_ms == 0u) {
+                sleep_ms = 10u;
+            }
+            janus_thread_sleep_ms(sleep_ms);
+        }
+    }
+
+    return 0;
+}
+
+static void janus_proxy_health_targets_free(void) {
+    janus_proxy_health_target_t *target = janus_proxy_health_targets;
+
+    janus_proxy_health_targets = NULL;
+    while (target != NULL) {
+        janus_proxy_health_target_t *next = target->next;
+
+        free(target);
+        target = next;
+    }
+}
+
+int janus_http_proxy_start_health(const janus_config_t *config, janus_logger_t *logger,
+                                  janus_error_t *error) {
+    size_t server_index;
+
+    if (config == NULL) {
+        JANUS_ERROR_SET(error, -EINVAL, "config is NULL");
+        return -EINVAL;
+    }
+
+    janus_http_proxy_stop_health();
+    janus_proxy_health_logger = logger;
+
+    for (server_index = 0; server_index < config->http.server_count; server_index++) {
+        const janus_server_config_t *server = &config->http.servers[server_index];
+        size_t route_index;
+
+        for (route_index = 0; route_index < server->route_count; route_index++) {
+            const janus_route_config_t *route = &server->routes[route_index];
+            size_t handler_index;
+
+            for (handler_index = 0; handler_index < route->handler_count; handler_index++) {
+                const janus_handler_config_t *handler = &route->handlers[handler_index];
+                const janus_reverse_proxy_config_t *proxy;
+                size_t upstream_index;
+
+                if (handler->type != JANUS_HANDLER_REVERSE_PROXY) {
+                    continue;
+                }
+                proxy = &handler->as.reverse_proxy;
+                if (proxy->health_uri == NULL || proxy->health_uri_len == 0) {
+                    continue;
+                }
+                for (upstream_index = 0; upstream_index < proxy->upstream_count; upstream_index++) {
+                    janus_proxy_health_target_t *target =
+                        (janus_proxy_health_target_t *)calloc(1, sizeof(*target));
+
+                    if (target == NULL) {
+                        janus_proxy_health_targets_free();
+                        janus_proxy_health_logger = NULL;
+                        JANUS_ERROR_SET(error, -ENOMEM, "out of memory creating health targets");
+                        return -ENOMEM;
+                    }
+                    target->upstream = &proxy->upstreams[upstream_index];
+                    target->uri = proxy->health_uri;
+                    target->uri_len = proxy->health_uri_len;
+                    target->interval_ms = proxy->health_interval_ms;
+                    target->timeout_ms = proxy->health_timeout_ms;
+                    target->next_probe_ns = janus_monotonic_ns();
+                    target->next = janus_proxy_health_targets;
+                    janus_proxy_health_targets = target;
+                }
+            }
+        }
+    }
+
+    if (janus_proxy_health_targets == NULL) {
+        janus_proxy_health_logger = NULL;
+        return 0;
+    }
+
+    atomic_store_explicit(&janus_proxy_health_stop, false, memory_order_release);
+    if (janus_thread_create(&janus_proxy_health_thread, janus_proxy_health_main, NULL) != 0) {
+        janus_proxy_health_targets_free();
+        janus_proxy_health_logger = NULL;
+        JANUS_ERROR_SET(error, -EIO, "failed to start health monitor");
+        return -EIO;
+    }
+    janus_proxy_health_running = true;
+    return 0;
+}
+
+void janus_http_proxy_stop_health(void) {
+    if (!janus_proxy_health_running) {
+        return;
+    }
+
+    atomic_store_explicit(&janus_proxy_health_stop, true, memory_order_release);
+    (void)janus_thread_join(&janus_proxy_health_thread);
+    janus_proxy_health_running = false;
+    janus_proxy_health_logger = NULL;
+    janus_proxy_health_targets_free();
 }

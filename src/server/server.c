@@ -11,6 +11,7 @@
 #include "janus/http/router.h"
 #include "janus/platform/net.h"
 #include "janus/platform/thread.h"
+#include "janus/platform/tls.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -29,6 +30,7 @@ typedef struct janus_server_listener {
     janus_socket_t fd;
     const janus_server_config_t *server;
     janus_router_t *router;
+    janus_tls_context_t *tls;
 } janus_server_listener_t;
 
 typedef struct janus_server_poll_entry {
@@ -207,6 +209,12 @@ static void janus_server_close_listeners(janus_server_listener_t *listeners, siz
             janus_net_close(listeners[index].fd);
             listeners[index].fd = JANUS_INVALID_SOCKET;
         }
+#if defined(JANUS_TLS)
+        if (listeners[index].tls != NULL) {
+            janus_tls_context_destroy(listeners[index].tls);
+            listeners[index].tls = NULL;
+        }
+#endif
     }
 }
 
@@ -286,6 +294,23 @@ static int janus_server_worker_main(void *argument) {
                 (void)janus_net_set_send_timeout(client, JANUS_SERVER_IO_TIMEOUT_MS);
 
                 janus_io_init(&io, client);
+#if defined(JANUS_TLS)
+                if (worker->listeners[index].tls != NULL) {
+                    janus_tls_connection_t *tls_connection = NULL;
+
+                    janus_error_clear(&connection_error);
+                    if (janus_tls_accept(worker->listeners[index].tls, client, &tls_connection,
+                                         &connection_error) != 0) {
+                        if (worker->logger != NULL) {
+                            JANUS_LOG_WARN(worker->logger, "tls", "handshake failed: %s",
+                                           connection_error.message);
+                        }
+                        janus_net_close(client);
+                        continue;
+                    }
+                    janus_io_set_tls(&io, tls_connection);
+                }
+#endif
                 janus_error_clear(&connection_error);
                 if (janus_http_connection_serve(worker->listeners[index].server,
                                                 worker->listeners[index].router, &io, peer,
@@ -294,6 +319,7 @@ static int janus_server_worker_main(void *argument) {
                     JANUS_LOG_WARN(worker->logger, "http", "connection error: %s",
                                    connection_error.message);
                 }
+                janus_io_tls_destroy(&io);
                 janus_net_close(client);
 
                 if (janus_server_stop_requested) {
@@ -385,19 +411,51 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
                 return -EIO;
             }
 
+            if (server->tls_enabled) {
+#if defined(JANUS_TLS)
+                janus_error_clear(&local_error);
+                if (janus_tls_context_create(server->tls_cert, server->tls_key,
+                                             &listeners[listener_index].tls, &local_error) != 0) {
+                    JANUS_ERROR_SET(error, local_error.code, "failed to configure TLS: %s",
+                                    local_error.message);
+                    janus_net_close(fd);
+                    janus_server_close_listeners(listeners, listener_index);
+                    janus_net_shutdown();
+                    return local_error.code != 0 ? local_error.code : -EIO;
+                }
+#else
+                JANUS_ERROR_SET(error, -ENOTSUP, "TLS configuration requires a build with TLS=1");
+                janus_net_close(fd);
+                janus_server_close_listeners(listeners, listener_index);
+                janus_net_shutdown();
+                return -ENOTSUP;
+#endif
+            }
+
             listeners[listener_index].fd = fd;
             listeners[listener_index].server = server;
             listeners[listener_index].router = router;
             listener_index++;
 
             if (logger != NULL) {
-                JANUS_LOG_INFO(logger, "server", "listening on %s", server->listen[listen_index]);
+                JANUS_LOG_INFO(logger, "server", "listening on %s%s",
+                               server->tls_enabled ? "https://" : "", server->listen[listen_index]);
             }
         }
     }
 
     janus_server_stop_requested = 0;
     janus_server_install_signals();
+
+    {
+        janus_error_t health_error;
+
+        janus_error_clear(&health_error);
+        if (janus_http_proxy_start_health(config, logger, &health_error) != 0 && logger != NULL) {
+            JANUS_LOG_WARN(logger, "health", "failed to start active health checks: %s",
+                           health_error.message);
+        }
+    }
 
     worker_count = config->workers;
     if (worker_count == 0) {

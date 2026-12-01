@@ -67,6 +67,10 @@ int main(void) {
         {"connection: reverse_proxy keep-alive", test_connection_reverse_proxy_keep_alive},
         {"connection: reverse_proxy pool", test_connection_reverse_proxy_pool},
         {"connection: reverse_proxy retry", test_connection_reverse_proxy_retry},
+        {"connection: reverse_proxy health", test_connection_reverse_proxy_health},
+#if defined(JANUS_TLS)
+        {"tls: handshake and echo", test_tls_handshake},
+#endif
     };
 
     {

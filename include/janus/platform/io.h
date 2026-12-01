@@ -20,9 +20,12 @@ typedef struct janus_io {
     uint64_t bytes_read;
     uint64_t bytes_written;
     bool closed;
+    void *tls;
 } janus_io_t;
 
 void janus_io_init(janus_io_t *io, janus_socket_t fd);
+void janus_io_set_tls(janus_io_t *io, void *tls);
+void janus_io_tls_destroy(janus_io_t *io);
 
 /**
  * janus_io_read - Read from the socket.

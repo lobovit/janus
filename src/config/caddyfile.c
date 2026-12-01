@@ -468,7 +468,14 @@ static int janus_caddy_parse_reverse_proxy(janus_caddy_parser_t *parser, bool *f
     janus_caddy_token_t token;
     char policy[32] = "round_robin";
     char retries[16] = "0";
+    char health_uri[2048] = "";
+    char health_interval_ms[16] = "10000";
+    char health_timeout_ms[16] = "2000";
     size_t retries_len = 1;
+    size_t health_uri_len = 0;
+    size_t health_interval_len = 5;
+    size_t health_timeout_len = 4;
+    bool has_health_uri = false;
     bool first_upstream = true;
     bool has_upstream;
 
@@ -569,6 +576,31 @@ static int janus_caddy_parse_reverse_proxy(janus_caddy_parser_t *parser, bool *f
                                            &retries_len) != 0) {
                     return -1;
                 }
+            } else if (key.length == 10 && memcmp(key.text, "health_uri", 10) == 0) {
+                if (janus_caddy_read_value(parser, &value, true) != 1) {
+                    return -1;
+                }
+                if (janus_caddy_copy_token(parser, &value, health_uri, sizeof(health_uri),
+                                           &health_uri_len) != 0) {
+                    return -1;
+                }
+                has_health_uri = true;
+            } else if (key.length == 18 && memcmp(key.text, "health_interval_ms", 18) == 0) {
+                if (janus_caddy_read_value(parser, &value, true) != 1) {
+                    return -1;
+                }
+                if (janus_caddy_copy_token(parser, &value, health_interval_ms,
+                                           sizeof(health_interval_ms), &health_interval_len) != 0) {
+                    return -1;
+                }
+            } else if (key.length == 17 && memcmp(key.text, "health_timeout_ms", 17) == 0) {
+                if (janus_caddy_read_value(parser, &value, true) != 1) {
+                    return -1;
+                }
+                if (janus_caddy_copy_token(parser, &value, health_timeout_ms,
+                                           sizeof(health_timeout_ms), &health_timeout_len) != 0) {
+                    return -1;
+                }
             } else {
                 return janus_caddy_fail(parser, key.line, key.column,
                                         "unknown reverse_proxy option '%.*s'", (int)key.length,
@@ -587,8 +619,22 @@ static int janus_caddy_parse_reverse_proxy(janus_caddy_parser_t *parser, bool *f
     if (janus_caddy_append(parser, "],\"lb_policy\":", sizeof("],\"lb_policy\":") - 1u) != 0 ||
         janus_caddy_append_string(parser, policy, strlen(policy)) != 0 ||
         janus_caddy_append(parser, ",\"retries\":", sizeof(",\"retries\":") - 1u) != 0 ||
-        janus_caddy_append(parser, retries, retries_len) != 0 ||
-        janus_caddy_append(parser, "}]}", sizeof("}]}") - 1u) != 0) {
+        janus_caddy_append(parser, retries, retries_len) != 0) {
+        return -1;
+    }
+    if (has_health_uri) {
+        if (janus_caddy_append(parser, ",\"health_uri\":", sizeof(",\"health_uri\":") - 1u) != 0 ||
+            janus_caddy_append_string(parser, health_uri, health_uri_len) != 0 ||
+            janus_caddy_append(
+                parser, ",\"health_interval_ms\":", sizeof(",\"health_interval_ms\":") - 1u) != 0 ||
+            janus_caddy_append(parser, health_interval_ms, health_interval_len) != 0 ||
+            janus_caddy_append(
+                parser, ",\"health_timeout_ms\":", sizeof(",\"health_timeout_ms\":") - 1u) != 0 ||
+            janus_caddy_append(parser, health_timeout_ms, health_timeout_len) != 0) {
+            return -1;
+        }
+    }
+    if (janus_caddy_append(parser, "}]}", sizeof("}]}") - 1u) != 0) {
         return -1;
     }
 
@@ -599,7 +645,12 @@ static int janus_caddy_parse_site(janus_caddy_parser_t *parser, const char *list
                                   size_t listen_len, const char *host, size_t host_len,
                                   const char *path, size_t path_len, bool *first_server) {
     janus_caddy_token_t token;
+    char tls_cert[4096] = "";
+    char tls_key[4096] = "";
+    size_t tls_cert_len = 0;
+    size_t tls_key_len = 0;
     bool first_route = true;
+    bool has_tls = false;
 
     if (janus_caddy_skip_newlines(parser) != 0) {
         return -1;
@@ -652,10 +703,35 @@ static int janus_caddy_parse_site(janus_caddy_parser_t *parser, const char *list
                                                 path_len) != 0) {
                 return -1;
             }
+        } else if (token.length == 3 && memcmp(token.text, "tls", 3) == 0) {
+            janus_caddy_token_t cert;
+            janus_caddy_token_t key;
+
+            if (janus_caddy_read_value(parser, &cert, true) != 1 ||
+                janus_caddy_read_value(parser, &key, true) != 1 ||
+                janus_caddy_copy_token(parser, &cert, tls_cert, sizeof(tls_cert), &tls_cert_len) !=
+                    0 ||
+                janus_caddy_copy_token(parser, &key, tls_key, sizeof(tls_key), &tls_key_len) != 0 ||
+                janus_caddy_consume_line_end(parser) != 0) {
+                return -1;
+            }
+            has_tls = true;
         } else {
             return janus_caddy_fail(parser, token.line, token.column, "unknown directive '%.*s'",
                                     (int)token.length, token.text);
         }
+    }
+
+    if (has_tls) {
+        if (janus_caddy_append(parser,
+                               "],\"tls\":{\"cert\":", sizeof("],\"tls\":{\"cert\":") - 1u) != 0 ||
+            janus_caddy_append_string(parser, tls_cert, tls_cert_len) != 0 ||
+            janus_caddy_append(parser, ",\"key\":", sizeof(",\"key\":") - 1u) != 0 ||
+            janus_caddy_append_string(parser, tls_key, tls_key_len) != 0 ||
+            janus_caddy_append(parser, "}}", sizeof("}}") - 1u) != 0) {
+            return -1;
+        }
+        return 0;
     }
 
     return janus_caddy_append(parser, "]}", sizeof("]}") - 1u);

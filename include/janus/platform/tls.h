@@ -1,0 +1,33 @@
+/*
+ * tls.h - OpenSSL-backed server-side TLS.
+ *
+ * TLS is optional at build time (make TLS=1). These declarations are always
+ * available; calling them from a non-TLS build is a link error by design.
+ * Public headers stay free of OpenSSL types.
+ */
+#ifndef JANUS_PLATFORM_TLS_H
+#define JANUS_PLATFORM_TLS_H
+
+#include <stddef.h>
+
+#include "janus/core/error.h"
+#include "janus/platform/net.h"
+
+typedef struct janus_tls_context janus_tls_context_t;
+typedef struct janus_tls_connection janus_tls_connection_t;
+
+int janus_tls_context_create(const char *cert_path, const char *key_path, janus_tls_context_t **out,
+                             janus_error_t *error);
+void janus_tls_context_destroy(janus_tls_context_t *context);
+
+int janus_tls_accept(janus_tls_context_t *context, janus_socket_t fd, janus_tls_connection_t **out,
+                     janus_error_t *error);
+void janus_tls_connection_destroy(janus_tls_connection_t *connection);
+
+int janus_tls_read(janus_tls_connection_t *connection, void *buffer, size_t length,
+                   size_t *bytes_read);
+int janus_tls_write(janus_tls_connection_t *connection, const void *buffer, size_t length,
+                    size_t *bytes_written);
+int janus_tls_shutdown(janus_tls_connection_t *connection);
+
+#endif /* JANUS_PLATFORM_TLS_H */

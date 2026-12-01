@@ -10,6 +10,7 @@
 #include "janus/http/router.h"
 #include "janus/platform/io.h"
 #include "janus/platform/net.h"
+#include "janus/platform/thread.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -844,6 +845,76 @@ int test_connection_reverse_proxy_retry(void) {
     JT_ASSERT_EQ_I64(mock.requests_served, 1);
     janus_net_close(mock.listener);
     jt_connection_pair_close(&pair);
+    janus_pool_destroy(pool);
+    janus_http_proxy_shutdown();
+    return 0;
+}
+
+int test_connection_reverse_proxy_health(void) {
+    janus_http_proxy_shutdown();
+    static const char health_response[] = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+    janus_pool_t *pool = janus_pool_create(0);
+    janus_config_t config;
+    janus_upstream_config_t upstream;
+    janus_handler_config_t handler;
+    janus_route_config_t route;
+    janus_server_config_t server;
+    janus_error_t error;
+    jt_mock_upstream_t mock;
+    char address[64];
+    uint16_t upstream_port = 0;
+
+    JT_ASSERT_NOT_NULL(pool);
+    janus_config_init(&config, pool);
+    memset(&mock, 0, sizeof(mock));
+    mock.listener = JANUS_INVALID_SOCKET;
+    mock.response = health_response;
+    mock.response_len = sizeof(health_response) - 1u;
+    mock.connections = 1;
+    mock.requests_per_connection = 1;
+
+    janus_error_clear(&error);
+    JT_ASSERT_EQ_I64(janus_net_init(), 0);
+    JT_ASSERT_EQ_I64(janus_net_listen("127.0.0.1", 0, 4, &mock.listener, &error), 0);
+    JT_ASSERT_EQ_I64(janus_net_local_port(mock.listener, &upstream_port, &error), 0);
+
+    (void)snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned int)upstream_port);
+    memset(&upstream, 0, sizeof(upstream));
+    upstream.address = address;
+    upstream.address_len = strlen(address);
+    upstream.host = "127.0.0.1";
+    upstream.host_len = 9;
+    upstream.port = upstream_port;
+    upstream.weight = 1;
+    upstream.max_fails = 3;
+    upstream.fail_timeout_ms = 10000;
+
+    memset(&handler, 0, sizeof(handler));
+    handler.type = JANUS_HANDLER_REVERSE_PROXY;
+    handler.as.reverse_proxy.upstreams = &upstream;
+    handler.as.reverse_proxy.upstream_count = 1;
+    handler.as.reverse_proxy.lb_policy = JANUS_LB_ROUND_ROBIN;
+    handler.as.reverse_proxy.health_uri = "/health";
+    handler.as.reverse_proxy.health_uri_len = 7;
+    handler.as.reverse_proxy.health_interval_ms = 100;
+    handler.as.reverse_proxy.health_timeout_ms = 500;
+    memset(&route, 0, sizeof(route));
+    route.handlers = &handler;
+    route.handler_count = 1;
+    memset(&server, 0, sizeof(server));
+    server.routes = &route;
+    server.route_count = 1;
+    config.has_http = true;
+    config.http.servers = &server;
+    config.http.server_count = 1;
+
+    JT_ASSERT_EQ_I64(jt_mock_upstream_start(&mock), 0);
+    JT_ASSERT_EQ_I64(janus_http_proxy_start_health(&config, NULL, &error), 0);
+    janus_thread_sleep_ms(1000);
+    janus_http_proxy_stop_health();
+    jt_mock_upstream_join(&mock);
+    JT_ASSERT(mock.requests_served >= 1);
+    janus_net_close(mock.listener);
     janus_pool_destroy(pool);
     janus_http_proxy_shutdown();
     return 0;

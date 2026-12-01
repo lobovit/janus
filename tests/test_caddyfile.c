@@ -27,9 +27,13 @@ int test_caddyfile_basic(void) {
                                "}\n"
                                "\n"
                                ":9090 {\n"
+                               "    tls cert.pem key.pem\n"
                                "    reverse_proxy 127.0.0.1:9000 127.0.0.1:9001 {\n"
                                "        lb_policy least_conn\n"
                                "        lb_retries 2\n"
+                               "        health_uri /healthz\n"
+                               "        health_interval_ms 5000\n"
+                               "        health_timeout_ms 1000\n"
                                "    }\n"
                                "}\n";
     janus_pool_t *pool = janus_pool_create(0);
@@ -55,12 +59,18 @@ int test_caddyfile_basic(void) {
     JT_ASSERT_STR_EQ(handler->as.respond.body, "hello world");
 
     JT_ASSERT_STR_EQ(config.http.servers[1].listen[0], ":9090");
+    JT_ASSERT(config.http.servers[1].tls_enabled);
+    JT_ASSERT_STR_EQ(config.http.servers[1].tls_cert, "cert.pem");
+    JT_ASSERT_STR_EQ(config.http.servers[1].tls_key, "key.pem");
     JT_ASSERT_EQ_U64(config.http.servers[1].routes[0].match_count, 0);
     handler = &config.http.servers[1].routes[0].handlers[0];
     JT_ASSERT_EQ_I64(handler->type, JANUS_HANDLER_REVERSE_PROXY);
     JT_ASSERT_EQ_I64(handler->as.reverse_proxy.lb_policy, JANUS_LB_LEAST_CONN);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstream_count, 2);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.retries, 2);
+    JT_ASSERT_STR_EQ(handler->as.reverse_proxy.health_uri, "/healthz");
+    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.health_interval_ms, 5000);
+    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.health_timeout_ms, 1000);
     JT_ASSERT_STR_EQ(handler->as.reverse_proxy.upstreams[1].address, "127.0.0.1:9001");
 
     janus_pool_destroy(pool);

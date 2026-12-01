@@ -15,6 +15,9 @@
 	reverse_proxy 127.0.0.1:9000 127.0.0.1:9001 {
 		lb_policy round_robin
 		lb_retries 2
+		health_uri /healthz
+		health_interval_ms 10000
+		health_timeout_ms 2000
 	}
 }
 

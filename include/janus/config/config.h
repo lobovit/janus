@@ -49,6 +49,10 @@ typedef struct janus_reverse_proxy_config {
     size_t upstream_count;
     janus_lb_policy_t lb_policy;
     uint32_t retries;
+    const char *health_uri;
+    size_t health_uri_len;
+    uint32_t health_interval_ms;
+    uint32_t health_timeout_ms;
 } janus_reverse_proxy_config_t;
 
 typedef enum janus_handler_type {
@@ -85,6 +89,9 @@ typedef struct janus_server_config {
     size_t listen_count;
     janus_route_config_t *routes;
     size_t route_count;
+    bool tls_enabled;
+    const char *tls_cert;
+    const char *tls_key;
 } janus_server_config_t;
 
 typedef struct janus_http_app_config {

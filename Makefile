@@ -41,6 +41,24 @@ CLANG_FORMAT ?= clang-format
 CLANG_TIDY   ?= clang-tidy
 PROFILE   ?= debug
 FUZZ_TIME ?= 60
+TLS       ?= 0
+
+TLS_SRC := src/platform/tls.c
+TLS_TEST_SRC := tests/test_tls.c
+ifeq ($(TLS),1)
+  TLS_CPPFLAGS := -DJANUS_TLS=1
+  ifeq ($(OS),Windows_NT)
+    OPENSSL_DIR ?= C:/Program Files/OpenSSL-Win64
+    TLS_CPPFLAGS += -I"$(OPENSSL_DIR)/include"
+    TLS_LIBS := "$(OPENSSL_DIR)/lib/VC/x64/MD/libssl.lib" "$(OPENSSL_DIR)/lib/VC/x64/MD/libcrypto.lib" -lcrypt32
+  else
+    TLS_CPPFLAGS += $(shell pkg-config --cflags openssl 2>/dev/null)
+    TLS_LIBS := $(shell pkg-config --libs openssl 2>/dev/null || echo "-lssl -lcrypto")
+  endif
+else
+  TLS_CPPFLAGS :=
+  TLS_LIBS :=
+endif
 
 GIT_VERSION := $(shell git describe --tags --always --dirty 2>$(NULL))
 ifeq ($(strip $(GIT_VERSION)),)
@@ -87,6 +105,10 @@ LIB_SRC := \
   src/http/connection.c \
   src/server/server.c
 
+ifeq ($(TLS),1)
+  LIB_SRC += $(TLS_SRC)
+endif
+
 APP_SRC := src/main.c
 
 TEST_SRC := \
@@ -110,19 +132,24 @@ TEST_SRC := \
   tests/test_router.c \
   tests/test_connection.c
 
+ifeq ($(TLS),1)
+  TEST_SRC += $(TLS_TEST_SRC)
+endif
+
 FUZZ_HTTP1_SRC := tests/fuzz/fuzz_http_parser.c
 FUZZ_JSON_SRC := tests/fuzz/fuzz_json.c
 
 HEADERS := $(wildcard include/janus/*.h include/janus/core/*.h include/janus/http/*.h \
              include/janus/config/*.h include/janus/platform/*.h tests/*.h)
-ALL_CODE := $(LIB_SRC) $(APP_SRC) $(TEST_SRC) $(FUZZ_HTTP1_SRC) $(FUZZ_JSON_SRC) $(HEADERS)
+ALL_CODE := $(LIB_SRC) $(APP_SRC) $(TEST_SRC) $(FUZZ_HTTP1_SRC) $(FUZZ_JSON_SRC) $(TLS_SRC) \
+            $(TLS_TEST_SRC) $(HEADERS)
 
 LIB_OBJ  := $(patsubst %.c,$(BUILD_DIR)/obj/%.o,$(LIB_SRC))
 APP_OBJ  := $(patsubst %.c,$(BUILD_DIR)/obj/%.o,$(APP_SRC))
 TEST_OBJ := $(patsubst %.c,$(BUILD_DIR)/obj/%.o,$(TEST_SRC))
 DEPS     := $(LIB_OBJ:.o=.d) $(APP_OBJ:.o=.d) $(TEST_OBJ:.o=.d)
 
-CPPFLAGS += -Iinclude -Isrc $(PLATFORM_CFLAGS) -DJANUS_VERSION=\"$(GIT_VERSION)\"
+CPPFLAGS += -Iinclude -Isrc $(PLATFORM_CFLAGS) $(TLS_CPPFLAGS) -DJANUS_VERSION=\"$(GIT_VERSION)\"
 
 WARNINGS := \
   -Wall -Wextra -Wpedantic -Wshadow \
@@ -175,7 +202,7 @@ else
   $(error Unknown PROFILE '$(PROFILE)')
 endif
 
-LDLIBS += $(PLATFORM_LIBS)
+LDLIBS += $(PLATFORM_LIBS) $(TLS_LIBS)
 
 .PHONY: all debug release asan ubsan tsan coverage test check fuzz-http1 fuzz-json fuzz-smoke \
         format format-check lint analyze clean distclean help install uninstall version examples
@@ -231,7 +258,7 @@ ifeq ($(OS),Windows_NT)
 else
 	@$(call MKDIR_P,build/fuzz)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=fuzzer,address $(LIB_SRC) $(FUZZ_HTTP1_SRC) \
-		-o build/fuzz/janus_fuzz_http1
+		-o build/fuzz/janus_fuzz_http1 $(LDLIBS)
 	./build/fuzz/janus_fuzz_http1 -max_total_time=$(FUZZ_TIME)
 endif
 
@@ -241,7 +268,7 @@ ifeq ($(OS),Windows_NT)
 else
 	@$(call MKDIR_P,build/fuzz)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=fuzzer,address $(LIB_SRC) $(FUZZ_JSON_SRC) \
-		-o build/fuzz/janus_fuzz_json
+		-o build/fuzz/janus_fuzz_json $(LDLIBS)
 	./build/fuzz/janus_fuzz_json -max_total_time=$(FUZZ_TIME)
 endif
 
@@ -291,5 +318,6 @@ help:
 	@echo "  install        install $(BIN) into $(BINDIR)"
 	@echo "  clean          remove build/"
 	@echo "  version        print the embedded version"
+	@echo "  TLS=1          build optional OpenSSL client TLS support"
 
 -include $(DEPS)

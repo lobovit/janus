@@ -16,12 +16,14 @@ static const char *const janus_admin_keys[] = {"listen"};
 static const char *const janus_logging_keys[] = {"level", "format"};
 static const char *const janus_apps_keys[] = {"http"};
 static const char *const janus_http_keys[] = {"servers"};
-static const char *const janus_server_keys[] = {"listen", "routes"};
+static const char *const janus_server_keys[] = {"listen", "routes", "tls"};
+static const char *const janus_tls_keys[] = {"cert", "key"};
 static const char *const janus_route_keys[] = {"match", "handle"};
 static const char *const janus_match_keys[] = {"host", "path", "method"};
 static const char *const janus_respond_keys[] = {"handler", "body", "status", "status_code"};
-static const char *const janus_reverse_proxy_keys[] = {"handler", "upstreams", "lb_policy",
-                                                       "retries"};
+static const char *const janus_reverse_proxy_keys[] = {
+    "handler",    "upstreams",          "lb_policy",        "retries",
+    "health_uri", "health_interval_ms", "health_timeout_ms"};
 static const char *const janus_upstream_keys[] = {"address", "dial", "weight", "max_fails",
                                                   "fail_timeout_ms"};
 
@@ -450,7 +452,13 @@ static int janus_config_parse_reverse_proxy(janus_pool_t *pool, const janus_json
     const janus_json_value_t *upstreams;
     const janus_json_value_t *lb_policy_value;
     const janus_json_value_t *retries_value;
+    const janus_json_value_t *health_interval_value;
+    const janus_json_value_t *health_timeout_value;
+    const char *health_uri = NULL;
+    size_t health_uri_len = 0;
     int64_t retries = 0;
+    int64_t health_interval_ms = 10000;
+    int64_t health_timeout_ms = 2000;
     size_t count;
     size_t index;
     janus_lb_policy_t policy = JANUS_LB_ROUND_ROBIN;
@@ -507,9 +515,51 @@ static int janus_config_parse_reverse_proxy(janus_pool_t *pool, const janus_json
         return janus_config_fail(error, -EINVAL, "%s: retries out of range", path);
     }
 
+    if (janus_config_get_string(value, "health_uri", path, false, &health_uri, &health_uri_len,
+                                error) != 0) {
+        return -1;
+    }
+    if (health_uri != NULL) {
+        if (health_uri_len == 0 || health_uri_len > 2048) {
+            return janus_config_fail(error, -EINVAL, "%s: health_uri length out of range", path);
+        }
+        if (health_uri[0] != '/') {
+            return janus_config_fail(error, -EINVAL, "%s: health_uri must start with '/'", path);
+        }
+        for (index = 0; index < health_uri_len; index++) {
+            unsigned char byte = (unsigned char)health_uri[index];
+
+            if (byte <= 0x20 || byte == 0x7f) {
+                return janus_config_fail(error, -EINVAL,
+                                         "%s: health_uri contains invalid characters", path);
+            }
+        }
+    }
+
+    health_interval_value = janus_json_object_get_cstr(value, "health_interval_ms");
+    if (health_interval_value != NULL &&
+        !janus_json_get_int(health_interval_value, &health_interval_ms)) {
+        return janus_config_fail(error, -EINVAL, "%s: health_interval_ms must be an integer", path);
+    }
+    health_timeout_value = janus_json_object_get_cstr(value, "health_timeout_ms");
+    if (health_timeout_value != NULL &&
+        !janus_json_get_int(health_timeout_value, &health_timeout_ms)) {
+        return janus_config_fail(error, -EINVAL, "%s: health_timeout_ms must be an integer", path);
+    }
+    if (health_interval_ms < 100 || health_interval_ms > 3600000) {
+        return janus_config_fail(error, -EINVAL, "%s: health_interval_ms out of range", path);
+    }
+    if (health_timeout_ms < 100 || health_timeout_ms > 60000) {
+        return janus_config_fail(error, -EINVAL, "%s: health_timeout_ms out of range", path);
+    }
+
     out->type = JANUS_HANDLER_REVERSE_PROXY;
     out->as.reverse_proxy.lb_policy = policy;
     out->as.reverse_proxy.retries = (uint32_t)retries;
+    out->as.reverse_proxy.health_uri = health_uri;
+    out->as.reverse_proxy.health_uri_len = health_uri_len;
+    out->as.reverse_proxy.health_interval_ms = (uint32_t)health_interval_ms;
+    out->as.reverse_proxy.health_timeout_ms = (uint32_t)health_timeout_ms;
     return 0;
 }
 
@@ -666,6 +716,7 @@ static int janus_config_parse_server(janus_pool_t *pool, const janus_json_value_
                                      janus_error_t *error) {
     const janus_json_value_t *listen;
     const janus_json_value_t *routes;
+    const janus_json_value_t *tls_value;
     size_t count;
     size_t index;
 
@@ -691,6 +742,40 @@ static int janus_config_parse_server(janus_pool_t *pool, const janus_json_value_
                 pool, out->listen[index], strlen(out->listen[index]), child_path, error) != 0) {
             return -1;
         }
+    }
+
+    tls_value = janus_json_object_get_cstr(value, "tls");
+    if (tls_value != NULL) {
+        const char *tls_cert = NULL;
+        const char *tls_key = NULL;
+        size_t tls_cert_len = 0;
+        size_t tls_key_len = 0;
+        char tls_path[192];
+
+        if (tls_value->type != JANUS_JSON_OBJECT) {
+            return janus_config_fail(error, -EINVAL, "%s: tls must be an object", path);
+        }
+        if (janus_config_check_keys(tls_value, janus_tls_keys,
+                                    sizeof(janus_tls_keys) / sizeof(janus_tls_keys[0]), path,
+                                    error) != 0) {
+            return -1;
+        }
+        (void)snprintf(tls_path, sizeof(tls_path), "%s.tls.cert", path);
+        if (janus_config_get_string(tls_value, "cert", tls_path, true, &tls_cert, &tls_cert_len,
+                                    error) != 0) {
+            return -1;
+        }
+        (void)snprintf(tls_path, sizeof(tls_path), "%s.tls.key", path);
+        if (janus_config_get_string(tls_value, "key", tls_path, true, &tls_key, &tls_key_len,
+                                    error) != 0) {
+            return -1;
+        }
+        if (tls_cert_len == 0 || tls_cert_len > 4096 || tls_key_len == 0 || tls_key_len > 4096) {
+            return janus_config_fail(error, -EINVAL, "%s: invalid tls path", path);
+        }
+        out->tls_enabled = true;
+        out->tls_cert = tls_cert;
+        out->tls_key = tls_key;
     }
 
     routes = janus_json_object_get_cstr(value, "routes");

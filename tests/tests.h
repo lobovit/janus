@@ -79,5 +79,10 @@ int test_connection_reverse_proxy_chunked(void);
 int test_connection_reverse_proxy_keep_alive(void);
 int test_connection_reverse_proxy_pool(void);
 int test_connection_reverse_proxy_retry(void);
+int test_connection_reverse_proxy_health(void);
+
+#if defined(JANUS_TLS)
+int test_tls_handshake(void);
+#endif
 
 #endif /* JANUS_TESTS_TESTS_H */

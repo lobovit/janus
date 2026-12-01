@@ -47,6 +47,26 @@ int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
                              bool *started_out, janus_error_t *error);
 
 /**
+ * janus_http_proxy_start_health - Start active HTTP health checks.
+ * @config: loaded configuration.
+ * @logger: optional logger for state transitions.
+ * @error: optional error context.
+ *
+ * Probes are started only for reverse_proxy handlers that configure
+ * health_uri. Probe results feed the same passive health state used by
+ * upstream selection.
+ *
+ * Return: 0 on success, negative errno on failure.
+ */
+int janus_http_proxy_start_health(const janus_config_t *config, janus_logger_t *logger,
+                                  janus_error_t *error);
+
+/**
+ * janus_http_proxy_stop_health - Stop active health checks and free targets.
+ */
+void janus_http_proxy_stop_health(void);
+
+/**
  * janus_http_proxy_shutdown - Close idle upstream connections and health state.
  *
  * Call after all worker threads have stopped using the proxy.

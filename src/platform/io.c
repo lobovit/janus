@@ -11,6 +11,10 @@
 #include <unistd.h>
 #endif
 
+#if defined(JANUS_TLS)
+#include "janus/platform/tls.h"
+#endif
+
 void janus_io_init(janus_io_t *io, janus_socket_t fd) {
     if (io == NULL) {
         return;
@@ -20,6 +24,24 @@ void janus_io_init(janus_io_t *io, janus_socket_t fd) {
     io->bytes_read = 0;
     io->bytes_written = 0;
     io->closed = false;
+    io->tls = NULL;
+}
+
+void janus_io_set_tls(janus_io_t *io, void *tls) {
+    if (io != NULL) {
+        io->tls = tls;
+    }
+}
+
+void janus_io_tls_destroy(janus_io_t *io) {
+#if defined(JANUS_TLS)
+    if (io != NULL && io->tls != NULL) {
+        janus_tls_connection_destroy((janus_tls_connection_t *)io->tls);
+        io->tls = NULL;
+    }
+#else
+    (void)io;
+#endif
 }
 
 int janus_io_read(janus_io_t *io, void *buffer, size_t length, size_t *bytes_read) {
@@ -38,6 +60,17 @@ int janus_io_read(janus_io_t *io, void *buffer, size_t length, size_t *bytes_rea
     if (!janus_net_is_valid(io->fd)) {
         return -EBADF;
     }
+
+#if defined(JANUS_TLS)
+    if (io->tls != NULL) {
+        int result = janus_tls_read((janus_tls_connection_t *)io->tls, buffer, length, bytes_read);
+
+        if (result == 0) {
+            io->bytes_read += (uint64_t)*bytes_read;
+        }
+        return result;
+    }
+#endif
 
 #if defined(_WIN32)
     {
@@ -95,6 +128,18 @@ int janus_io_write(janus_io_t *io, const void *buffer, size_t length, size_t *by
         return -EBADF;
     }
 
+#if defined(JANUS_TLS)
+    if (io->tls != NULL) {
+        int result =
+            janus_tls_write((janus_tls_connection_t *)io->tls, buffer, length, bytes_written);
+
+        if (result == 0) {
+            io->bytes_written += (uint64_t)*bytes_written;
+        }
+        return result;
+    }
+#endif
+
 #if defined(_WIN32)
     {
         int sent;
@@ -150,6 +195,16 @@ int janus_io_shutdown_write(janus_io_t *io) {
     if (io == NULL) {
         return -EINVAL;
     }
+
+#if defined(JANUS_TLS)
+    if (io->tls != NULL) {
+        result = janus_tls_shutdown((janus_tls_connection_t *)io->tls);
+        if (result == 0) {
+            io->closed = true;
+        }
+        return result;
+    }
+#endif
 
     result = janus_net_shutdown_write(io->fd);
     if (result == 0) {

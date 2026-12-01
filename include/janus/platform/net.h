@@ -102,6 +102,16 @@ int janus_net_connect(const char *host, uint16_t port, bool nonblocking, janus_s
                       janus_error_t *err);
 
 /**
+ * janus_net_wait_connected - Finish a non-blocking connect with a timeout.
+ * @fd: socket returned by janus_net_connect with -EINPROGRESS.
+ * @timeout_ms: maximum wait in milliseconds.
+ * @err: optional error context.
+ *
+ * Return: 0 when connected, -ETIMEDOUT on timeout, or another negative errno.
+ */
+int janus_net_wait_connected(janus_socket_t fd, uint32_t timeout_ms, janus_error_t *err);
+
+/**
  * janus_net_local_port - Read the local port bound to @fd.
  */
 int janus_net_local_port(janus_socket_t fd, uint16_t *out_port, janus_error_t *err);

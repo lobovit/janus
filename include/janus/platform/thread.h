@@ -9,6 +9,7 @@
 
 #include <stdalign.h>
 #include <stddef.h>
+#include <stdint.h>
 
 typedef int (*janus_thread_fn_t)(void *argument);
 
@@ -24,6 +25,12 @@ typedef struct janus_mutex {
 
 int janus_thread_create(janus_thread_t *thread, janus_thread_fn_t function, void *argument);
 int janus_thread_join(janus_thread_t *thread);
+
+/**
+ * janus_thread_sleep_ms - Sleep for a bounded interval.
+ * @milliseconds: duration in milliseconds; 0 yields the CPU.
+ */
+void janus_thread_sleep_ms(uint32_t milliseconds);
 
 /**
  * janus_thread_hardware_concurrency - Best-effort CPU count.

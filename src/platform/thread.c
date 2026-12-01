@@ -85,6 +85,7 @@ void janus_mutex_unlock(janus_mutex_t *mutex) {
 
 #else
 #include <pthread.h>
+#include <time.h>
 #include <unistd.h>
 
 _Static_assert(sizeof(pthread_t) <= sizeof(((janus_thread_t *)0)->storage),
@@ -157,3 +158,16 @@ void janus_mutex_unlock(janus_mutex_t *mutex) {
     }
 }
 #endif
+
+void janus_thread_sleep_ms(uint32_t milliseconds) {
+#if defined(_WIN32)
+    Sleep((DWORD)milliseconds);
+#else
+    struct timespec request;
+
+    request.tv_sec = (time_t)(milliseconds / 1000u);
+    request.tv_nsec = (long)((milliseconds % 1000u) * 1000000u);
+    while (nanosleep(&request, &request) != 0 && errno == EINTR) {
+    }
+#endif
+}
