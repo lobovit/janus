@@ -9,7 +9,8 @@ see [README.md](README.md).
 - **Clang** is the primary compiler; **GCC** is supported as a fallback.
 - **GNU Make** drives the build. On Windows, use the LLVM toolchain or the
   MinGW-w64 toolchain (the Makefile selects a working compiler).
-- No external C libraries are required by the default build.
+- No external C libraries are required by the default build. TLS is opt-in:
+  `make TLS=1` requires OpenSSL (and `pkg-config` on POSIX).
 - The code is C11 and must compile cleanly on Windows and Linux.
 
 ## Build and test
@@ -29,6 +30,7 @@ make lint            # clang-tidy (user code must be warning-free)
 make analyze         # Clang static analyzer
 make fuzz-http1      # libFuzzer HTTP parser harness (POSIX)
 make fuzz-json       # libFuzzer JSON parser harness (POSIX)
+make TLS=1 test      # build/test with OpenSSL client TLS
 make help            # all targets
 ```
 
@@ -36,10 +38,11 @@ Profiles live under `build/<profile>/`. The Windows test runner automatically
 adds the LLVM sanitizer runtime directory to `PATH`; the ASan runtime is not
 vendored.
 
-CI runs Linux (Clang and GCC) and Windows (Clang) jobs. The Clang jobs run
-`make check`, `make analyze`, `make lint`, `make release` and a short
-`make fuzz-smoke`; formatting is pinned to clang-format 22.1.8 so every runner
-agrees with the repository style.
+CI runs Linux (Clang and GCC) and Windows (Clang) jobs. The Linux Clang and
+Windows Clang jobs enable `TLS=1`; Linux Clang runs `make check`,
+`make analyze`, `make lint`, `make release` and a short `make fuzz-smoke`.
+Linux GCC stays TLS=0. Formatting is pinned to clang-format 22.1.8 so every
+runner agrees with the repository style.
 
 ## Source layout
 
@@ -102,6 +105,8 @@ technical reason.
 - Every behavior change needs a test that would fail before the change.
 - New parsers or protocol changes must add hostile cases and, where possible,
   extend the fuzz corpus.
+- TLS handshake coverage lives in `tests/test_tls.c` and only compiles with
+  `TLS=1`; the certificate and key under `tests/fixtures/tls/` are synthetic.
 - Run `make check`, `make analyze` and relevant fuzz targets before opening a PR.
 
 ## Adding features

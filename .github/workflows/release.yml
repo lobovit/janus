@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    name: Linux artifact
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang make libssl-dev pkg-config
+      - name: Build and test
+        run: |
+          make TLS=1 check
+          make TLS=1 release
+      - name: Package
+        run: |
+          cp build/release/janus janus-linux-x86_64
+          sha256sum janus-linux-x86_64 > janus-linux-x86_64.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: janus-linux-x86_64
+          path: |
+            janus-linux-x86_64
+            janus-linux-x86_64.sha256
+
+  build-windows:
+    name: Windows artifact
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        shell: pwsh
+        run: |
+          choco install llvm make openssl -y --no-progress
+          $openssl = Get-ChildItem 'C:\Program Files' -Directory | Where-Object { $_.Name -like 'OpenSSL*' } | Select-Object -First 1
+          if (-not $openssl) { throw 'OpenSSL installation not found' }
+          "OPENSSL_DIR=$($openssl.FullName -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Join-Path $openssl.FullName 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Build and test
+        shell: pwsh
+        run: |
+          make TLS=1 test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          make TLS=1 release
+      - name: Package
+        shell: pwsh
+        run: |
+          Copy-Item build/release/janus.exe janus-windows-x86_64.exe
+          Copy-Item (Join-Path $env:OPENSSL_DIR 'bin\libssl-*.dll') .
+          Copy-Item (Join-Path $env:OPENSSL_DIR 'bin\libcrypto-*.dll') .
+          Get-ChildItem -Path 'janus-windows-x86_64.exe','libssl-*.dll','libcrypto-*.dll' |
+            ForEach-Object {
+              $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower()
+              "$hash  $($_.Name)"
+            } | Out-File -FilePath janus-windows-x86_64.sha256 -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: janus-windows-x86_64
+          path: |
+            janus-windows-x86_64.exe
+            libssl-*.dll
+            libcrypto-*.dll
+            janus-windows-x86_64.sha256
+
+  publish:
+    name: Publish GitHub release
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes \
+            dist/*

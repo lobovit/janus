@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to Janus are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) with the
+pre-1.0 convention that breaking changes bump the minor version.
+
+## [Unreleased]
+
+### Added
+
+- Strict HTTP/1.1 request parsing with bounded headers, bodies, chunk lines and
+  trailers.
+- URI/host normalization and path traversal rejection.
+- Safe response writer with `Content-Length`, chunked and close-delimited
+  framing.
+- JSON configuration plus a Caddyfile-like adapter with fail-closed validation.
+- First-match router with host, path and method matchers.
+- Worker-thread runtime with shared listeners and signal shutdown.
+- Streaming reverse proxy with hop-by-hop filtering, client keep-alive and
+  upstream failover.
+- Round-robin, weighted, random and client-IP hash load balancing.
+- Idle upstream connection pooling with stale-socket checks.
+- Passive upstream health, configurable `max_fails`/`fail_timeout_ms`, and
+  active HTTP health probes with `health_uri`.
+- Idempotent request retries with configurable `retries`.
+- Optional TLS 1.2+ client termination with OpenSSL (`make TLS=1`).
+- Linux and Windows CI, ASan/UBSan coverage, clang-tidy/static analysis and
+  libFuzzer smoke targets.
