@@ -49,8 +49,8 @@ endif
 
 CLANG_RESOURCE_DIR := $(subst \,/,$(shell $(CC) -print-resource-dir 2>$(NULL)))
 ifeq ($(OS),Windows_NT)
-  ASAN_RUNTIME_DIR := $(dir $(firstword $(wildcard $(CLANG_RESOURCE_DIR)/lib/windows/clang_rt.asan_dynamic-x86_64.dll)))
-  ASAN_PATH_SET    = set "PATH=$(call to_win,$(ASAN_RUNTIME_DIR));%PATH%" &&
+  ASAN_RUNTIME_DIR := $(call to_win,$(CLANG_RESOURCE_DIR))\lib\windows
+  ASAN_PATH_SET    = set "PATH=$(ASAN_RUNTIME_DIR);%PATH%" &&
 else
   ASAN_RUNTIME_DIR :=
   ASAN_PATH_SET    =
