@@ -39,15 +39,30 @@ typedef struct janus_server_poll_entry {
 } janus_server_poll_entry_t;
 
 static volatile sig_atomic_t janus_server_stop_requested;
+static volatile sig_atomic_t janus_server_reload_requested;
 
 static void janus_server_signal_handler(int signal_number) {
     (void)signal_number;
     janus_server_stop_requested = 1;
 }
 
+#if defined(SIGHUP)
+static void janus_server_reload_handler(int signal_number) {
+    (void)signal_number;
+    janus_server_reload_requested = 1;
+}
+#endif
+
 static void janus_server_install_signals(void) {
     (void)signal(SIGINT, janus_server_signal_handler);
     (void)signal(SIGTERM, janus_server_signal_handler);
+#if defined(SIGHUP)
+    (void)signal(SIGHUP, janus_server_reload_handler);
+#endif
+}
+
+static bool janus_server_should_stop(void) {
+    return janus_server_stop_requested != 0 || janus_server_reload_requested != 0;
 }
 
 static int janus_server_parse_listen(janus_pool_t *pool, const char *address, char **host_out,
@@ -229,7 +244,7 @@ typedef struct janus_server_worker {
 static int janus_server_worker_main(void *argument) {
     janus_server_worker_t *worker = (janus_server_worker_t *)argument;
 
-    while (!janus_server_stop_requested) {
+    while (!janus_server_should_stop()) {
         size_t index;
         int polled;
         janus_error_t poll_error;
@@ -250,14 +265,14 @@ static int janus_server_worker_main(void *argument) {
             }
             break;
         }
-        if (janus_server_stop_requested) {
+        if (janus_server_should_stop()) {
             break;
         }
         if (polled == 0) {
             continue;
         }
 
-        for (index = 0; index < worker->listener_count && !janus_server_stop_requested; index++) {
+        for (index = 0; index < worker->listener_count && !janus_server_should_stop(); index++) {
             if (!worker->poll_entries[index].readable) {
                 continue;
             }
@@ -322,7 +337,7 @@ static int janus_server_worker_main(void *argument) {
                 janus_io_tls_destroy(&io);
                 janus_net_close(client);
 
-                if (janus_server_stop_requested) {
+                if (janus_server_should_stop()) {
                     break;
                 }
             }
@@ -445,6 +460,7 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
     }
 
     janus_server_stop_requested = 0;
+    janus_server_reload_requested = 0;
     janus_server_install_signals();
 
     {
@@ -522,6 +538,10 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
                 break;
             }
         }
+    }
+
+    if (result == 0 && janus_server_reload_requested && !janus_server_stop_requested) {
+        result = JANUS_SERVER_RUN_RELOAD;
     }
 
     janus_http_proxy_shutdown();

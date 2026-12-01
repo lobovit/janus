@@ -82,27 +82,66 @@ static int run_config_command(const char *command, int argc, char **argv) {
     }
 
     if (strcmp(command, "run") == 0) {
-        janus_logger_t logger;
-        int run_result;
-
         if (!config.has_http || config.http.server_count == 0) {
             janus_pool_destroy(pool);
             (void)fprintf(stderr, "janus: configuration has no HTTP servers\n");
             return 1;
         }
-        if (janus_log_init(&logger, stderr, config.logging.level, config.logging.json) != 0) {
+
+        for (;;) {
+            janus_logger_t logger;
+            int run_result;
+
+            if (janus_log_init(&logger, stderr, config.logging.level, config.logging.json) != 0) {
+                janus_pool_destroy(pool);
+                (void)fprintf(stderr, "janus: failed to initialize logger\n");
+                return 1;
+            }
+            janus_error_clear(&error);
+            run_result = janus_server_run(&config, &logger, &error);
+            janus_log_destroy(&logger);
+
+            if (run_result == JANUS_SERVER_RUN_RELOAD) {
+                janus_pool_t *next_pool = janus_pool_create(0);
+                janus_config_t next_config;
+                janus_error_t reload_error;
+
+                if (next_pool == NULL) {
+                    (void)fprintf(stderr, "janus: reload failed: out of memory\n");
+                    continue;
+                }
+                janus_config_init(&next_config, next_pool);
+                janus_error_clear(&reload_error);
+                if (janus_config_load_file(&next_config, config_path, adapter, &reload_error) !=
+                    0) {
+                    char message[256];
+
+                    janus_error_format(&reload_error, message, sizeof(message));
+                    (void)fprintf(stderr, "janus: reload failed: %s; keeping old config\n",
+                                  message);
+                    janus_pool_destroy(next_pool);
+                    continue;
+                }
+                if (!next_config.has_http || next_config.http.server_count == 0) {
+                    (void)fprintf(stderr,
+                                  "janus: reload failed: configuration has no HTTP servers; "
+                                  "keeping old config\n");
+                    janus_pool_destroy(next_pool);
+                    continue;
+                }
+
+                janus_pool_destroy(pool);
+                pool = next_pool;
+                config = next_config;
+                continue;
+            }
+
             janus_pool_destroy(pool);
-            (void)fprintf(stderr, "janus: failed to initialize logger\n");
-            return 1;
+            if (run_result != 0) {
+                return print_error(config_path, &error);
+            }
+            return 0;
         }
-        janus_error_clear(&error);
-        run_result = janus_server_run(&config, &logger, &error);
-        janus_log_destroy(&logger);
-        janus_pool_destroy(pool);
-        if (run_result != 0) {
-            return print_error(config_path, &error);
-        }
-        return 0;
     }
 
     if (strcmp(command, "validate") == 0) {

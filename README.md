@@ -62,6 +62,8 @@ On Windows:
 ```
 
 `janus run` starts the listeners and serves until `Ctrl+C` (or `SIGINT`/`SIGTERM`).
+On POSIX, `SIGHUP` reloads the config file; an invalid reload keeps the running
+config and logs the error.
 
 ## Configuration
 
@@ -228,13 +230,14 @@ Implemented:
   active HTTP health probes, idempotent retries, hop-by-hop filtering, failover
   and load-balancing selection
 - Optional TLS 1.2+ client termination with OpenSSL (`make TLS=1`)
+- POSIX `SIGHUP` config reload; invalid reloads keep the running config
 
 Planned next:
 
-- Async event-driven connection handling per worker
-- Process-based master/worker with privilege separation and graceful reload
-- xDS-style discovery
-- Upstream TLS and automatic certificate management
+- Upstream TLS and observability/metrics
+- HTTP/2, then HTTP/3/QUIC
+- mTLS, SNI multi-certificate and automatic certificate management
+- xDS-style discovery and async event-driven handling
 
 ## Development
 
