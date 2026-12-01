@@ -26,5 +26,6 @@ pre-1.0 convention that breaking changes bump the minor version.
 - Idempotent request retries with configurable `retries`.
 - Optional TLS 1.2+ client termination with OpenSSL (`make TLS=1`).
 - POSIX `SIGHUP` config reload; invalid reloads keep the running config.
+- Table-driven CLI parsing with per-command help and inline option values.
 - Linux and Windows CI, ASan/UBSan coverage, clang-tidy/static analysis and
   libFuzzer smoke targets.

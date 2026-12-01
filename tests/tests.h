@@ -3,6 +3,7 @@
 
 int test_error_set_clear(void);
 int test_error_strerror(void);
+int test_cli_parse(void);
 
 int test_mem_pool_basic(void);
 int test_mem_pool_large(void);

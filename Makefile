@@ -80,6 +80,7 @@ TEST_BIN  := $(BUILD_DIR)/janus_tests$(EXE)
 
 LIB_SRC := \
   src/version.c \
+  src/cli.c \
   src/core/error.c \
   src/core/log.c \
   src/core/mem_pool.c \
@@ -115,6 +116,7 @@ TEST_SRC := \
   tests/http_test_util.c \
   tests/test_main.c \
   tests/test_error.c \
+  tests/test_cli.c \
   tests/test_mem_pool.c \
   tests/test_buffer.c \
   tests/test_net_io.c \

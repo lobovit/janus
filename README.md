@@ -171,10 +171,12 @@ janus adapt --config examples/Caddyfile
 | `janus run --config <file>` | Validate and serve |
 | `janus validate --config <file>` | Parse and validate only |
 | `janus adapt --config <file>` | Print canonical JSON |
-| `janus version` / `janus help` | Identity and usage |
+| `janus version` | Print version |
+| `janus help [command]` | Global or per-command help |
 
-Options: `--config`/`-c`, `--adapter`/`-a` (`json` or `caddyfile`). When the
-adapter is omitted, `.json` selects JSON and anything else selects Caddyfile.
+Options: `--config`/`-c`, `--adapter`/`-a` (`json` or `caddyfile`), and
+`--help`/`-h` on every command. `--config=FILE` and `-cFILE` are accepted. When
+the adapter is omitted, `.json` selects JSON and anything else selects Caddyfile.
 
 ## How it works
 

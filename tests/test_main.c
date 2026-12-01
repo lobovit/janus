@@ -6,6 +6,7 @@ int main(void) {
     const janus_test_case_t tests[] = {
         {"error: set and clear", test_error_set_clear},
         {"error: strerror", test_error_strerror},
+        {"cli: parse", test_cli_parse},
         {"mem_pool: basic", test_mem_pool_basic},
         {"mem_pool: large", test_mem_pool_large},
         {"mem_pool: calloc overflow", test_mem_pool_calloc_overflow},
