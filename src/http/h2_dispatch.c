@@ -153,6 +153,7 @@ static int janus_h2_dispatch_send_response(janus_h2_dispatch_t *dispatch,
         stream->responded = true;
         janus_metrics_record_request(status);
     }
+    janus_h2_response_destroy(&response);
     return result;
 }
 
