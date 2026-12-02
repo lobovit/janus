@@ -88,6 +88,7 @@ LIB_SRC := \
   src/core/buffer.c \
   src/core/deadline.c \
   src/platform/net.c \
+  src/platform/poll.c \
   src/platform/io.c \
   src/platform/thread.c \
   src/http/h2.c \

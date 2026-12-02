@@ -13,6 +13,7 @@
 #include "janus/http/proxy.h"
 #include "janus/http/router.h"
 #include "janus/platform/net.h"
+#include "janus/platform/poll.h"
 #include "janus/platform/thread.h"
 #include "janus/platform/tls.h"
 #include "janus/server/metrics.h"
@@ -20,8 +21,6 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <winsock2.h>
-#else
-#include <poll.h>
 #endif
 
 typedef struct janus_server_listener {
@@ -30,11 +29,6 @@ typedef struct janus_server_listener {
     janus_router_t *router;
     janus_tls_context_t *tls;
 } janus_server_listener_t;
-
-typedef struct janus_server_poll_entry {
-    janus_socket_t fd;
-    bool readable;
-} janus_server_poll_entry_t;
 
 static volatile sig_atomic_t janus_server_stop_requested;
 static volatile sig_atomic_t janus_server_reload_requested;
@@ -142,82 +136,6 @@ static int janus_server_parse_listen(janus_pool_t *pool, const char *address, ch
     return 0;
 }
 
-static int janus_server_poll(janus_server_poll_entry_t *entries, size_t count, int timeout_ms,
-                             janus_error_t *error) {
-    size_t index;
-
-    if (count == 0) {
-        return 0;
-    }
-
-#if defined(_WIN32)
-    WSAPOLLFD *poll_fds;
-
-    poll_fds = (WSAPOLLFD *)malloc(count * sizeof(*poll_fds));
-    if (poll_fds == NULL) {
-        JANUS_ERROR_SET(error, -ENOMEM, "out of memory polling listeners");
-        return -ENOMEM;
-    }
-    for (index = 0; index < count; index++) {
-        poll_fds[index].fd = (SOCKET)entries[index].fd;
-        poll_fds[index].events = POLLRDNORM;
-        poll_fds[index].revents = 0;
-        entries[index].readable = false;
-    }
-    {
-        int result = WSAPoll(poll_fds, (ULONG)count, timeout_ms);
-
-        if (result == SOCKET_ERROR) {
-            int saved = WSAGetLastError();
-
-            free(poll_fds);
-            if (saved == WSAEINTR) {
-                return 0;
-            }
-            JANUS_ERROR_SET(error, -EIO, "poll failed (WSA error %d)", saved);
-            return -EIO;
-        }
-        for (index = 0; index < count; index++) {
-            entries[index].readable =
-                (poll_fds[index].revents & (POLLRDNORM | POLLERR | POLLHUP)) != 0;
-        }
-        free(poll_fds);
-        return result;
-    }
-#else
-    struct pollfd *poll_fds;
-    int result;
-
-    poll_fds = (struct pollfd *)malloc(count * sizeof(*poll_fds));
-    if (poll_fds == NULL) {
-        JANUS_ERROR_SET(error, -ENOMEM, "out of memory polling listeners");
-        return -ENOMEM;
-    }
-    for (index = 0; index < count; index++) {
-        poll_fds[index].fd = entries[index].fd;
-        poll_fds[index].events = POLLIN;
-        poll_fds[index].revents = 0;
-        entries[index].readable = false;
-    }
-    result = poll(poll_fds, (nfds_t)count, timeout_ms);
-    if (result < 0) {
-        int saved = errno;
-
-        free(poll_fds);
-        if (saved == EINTR) {
-            return 0;
-        }
-        JANUS_ERROR_SET(error, -saved, "poll failed: %s", strerror(saved));
-        return -saved;
-    }
-    for (index = 0; index < count; index++) {
-        entries[index].readable = (poll_fds[index].revents & (POLLIN | POLLERR | POLLHUP)) != 0;
-    }
-    free(poll_fds);
-    return result;
-#endif
-}
-
 typedef struct janus_server_admin {
     janus_socket_t fd;
     janus_logger_t *logger;
@@ -312,14 +230,16 @@ static int janus_server_admin_main(void *argument) {
     janus_server_admin_t *admin = (janus_server_admin_t *)argument;
 
     while (!atomic_load_explicit(&admin->stop, memory_order_acquire)) {
-        janus_server_poll_entry_t entry;
+        janus_poll_entry_t entry;
         janus_error_t poll_error;
         int polled;
 
         entry.fd = admin->fd;
+        entry.want_read = true;
+        entry.want_write = false;
         entry.readable = false;
         janus_error_clear(&poll_error);
-        polled = janus_server_poll(&entry, 1, 500, &poll_error);
+        polled = janus_poll_wait(&entry, 1, 500, &poll_error);
         if (polled < 0) {
             if (admin->logger != NULL) {
                 JANUS_LOG_WARN(admin->logger, "admin", "poll failed: %s", poll_error.message);
@@ -371,7 +291,7 @@ static void janus_server_close_listeners(janus_server_listener_t *listeners, siz
 typedef struct janus_server_worker {
     janus_server_listener_t *listeners;
     size_t listener_count;
-    janus_server_poll_entry_t *poll_entries;
+    janus_poll_entry_t *poll_entries;
     janus_logger_t *logger;
     const janus_http_limits_t *limits;
     uint32_t poll_timeout_ms;
@@ -389,12 +309,14 @@ static int janus_server_worker_main(void *argument) {
 
         for (index = 0; index < worker->listener_count; index++) {
             worker->poll_entries[index].fd = worker->listeners[index].fd;
+            worker->poll_entries[index].want_read = true;
+            worker->poll_entries[index].want_write = false;
             worker->poll_entries[index].readable = false;
         }
 
         janus_error_clear(&poll_error);
-        polled = janus_server_poll(worker->poll_entries, worker->listener_count,
-                                   (int)worker->poll_timeout_ms, &poll_error);
+        polled = janus_poll_wait(worker->poll_entries, worker->listener_count,
+                                 (int)worker->poll_timeout_ms, &poll_error);
         if (polled < 0) {
             worker->result = -1;
             janus_server_stop_requested = 1;
@@ -745,7 +667,7 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
         workers[worker_index].poll_timeout_ms = config->timeouts.poll_interval_ms;
         workers[worker_index].client_timeout_ms = config->timeouts.client_idle_ms;
         workers[worker_index].result = 0;
-        workers[worker_index].poll_entries = (janus_server_poll_entry_t *)janus_pool_calloc(
+        workers[worker_index].poll_entries = (janus_poll_entry_t *)janus_pool_calloc(
             config->pool, listener_index, sizeof(*workers[worker_index].poll_entries));
         if (workers[worker_index].poll_entries == NULL) {
             JANUS_ERROR_SET(error, -ENOMEM, "out of memory creating worker poll entries");

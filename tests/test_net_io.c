@@ -5,6 +5,7 @@
 
 #include "janus/platform/io.h"
 #include "janus/platform/net.h"
+#include "janus/platform/poll.h"
 
 int test_net_listen_connect(void) {
     janus_error_t err;
@@ -64,6 +65,58 @@ int test_net_listen_connect(void) {
     JT_ASSERT_EQ_I64(janus_io_shutdown_write(&client_io), 0);
     JT_ASSERT_EQ_I64(janus_io_read(&server_io, buffer, sizeof(buffer), &received), 0);
     JT_ASSERT_EQ_U64(received, 0);
+
+    janus_net_close(client);
+    janus_net_close(server);
+    janus_net_close(listener);
+    janus_net_shutdown();
+    return 0;
+}
+
+int test_poll_read_write(void) {
+    janus_error_t err;
+    janus_socket_t listener = JANUS_INVALID_SOCKET;
+    janus_socket_t client = JANUS_INVALID_SOCKET;
+    janus_socket_t server = JANUS_INVALID_SOCKET;
+    janus_poll_entry_t entry;
+    janus_io_t client_io;
+    char peer[64];
+    uint16_t port = 0;
+    size_t transferred = 0;
+
+    janus_error_clear(&err);
+    JT_ASSERT_EQ_I64(janus_net_init(), 0);
+    JT_ASSERT_EQ_I64(janus_net_listen("127.0.0.1", 0, 4, &listener, &err), 0);
+    JT_ASSERT_EQ_I64(janus_net_local_port(listener, &port, &err), 0);
+    JT_ASSERT_EQ_I64(janus_net_connect("127.0.0.1", port, false, &client, &err), 0);
+
+    entry = (janus_poll_entry_t){0};
+    entry.fd = listener;
+    entry.want_read = true;
+    JT_ASSERT(janus_poll_wait(&entry, 1, 1000, &err) >= 1);
+    JT_ASSERT(entry.readable);
+
+    JT_ASSERT_EQ_I64(janus_net_accept(listener, &server, peer, sizeof(peer), &err), 0);
+    entry = (janus_poll_entry_t){0};
+    entry.fd = client;
+    entry.want_write = true;
+    JT_ASSERT(janus_poll_wait(&entry, 1, 1000, &err) >= 1);
+    JT_ASSERT(entry.writable);
+
+    entry = (janus_poll_entry_t){0};
+    entry.fd = server;
+    entry.want_read = true;
+    JT_ASSERT_EQ_I64(janus_poll_wait(&entry, 1, 0, &err), 0);
+    JT_ASSERT(!entry.readable);
+
+    janus_io_init(&client_io, client);
+    JT_ASSERT_EQ_I64(janus_io_write(&client_io, "x", 1, &transferred), 0);
+    JT_ASSERT_EQ_U64(transferred, 1);
+    entry = (janus_poll_entry_t){0};
+    entry.fd = server;
+    entry.want_read = true;
+    JT_ASSERT(janus_poll_wait(&entry, 1, 1000, &err) >= 1);
+    JT_ASSERT(entry.readable);
 
     janus_net_close(client);
     janus_net_close(server);

@@ -17,6 +17,7 @@ int test_buffer_alias(void);
 int test_buffer_overflow(void);
 
 int test_net_listen_connect(void);
+int test_poll_read_write(void);
 int test_thread_mutex(void);
 
 int test_deadline_basic(void);
