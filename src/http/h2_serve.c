@@ -1,35 +1,78 @@
 #include "janus/http/h2_serve.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <string.h>
 
 #include "janus/core/deadline.h"
 #include "janus/http/h2_conn.h"
 #include "janus/http/h2_dispatch.h"
 #include "janus/platform/net.h"
+#include "janus/platform/poll.h"
 
-static int janus_h2_serve_flush(janus_io_t *io, janus_buffer_t *output, janus_error_t *error) {
-    const unsigned char *data = janus_buffer_const_data(output);
-    size_t length = janus_buffer_length(output);
-    size_t offset = 0;
+#define JANUS_H2_SERVE_MAX_OUTPUT (16u * 1024u * 1024u)
 
-    while (offset < length) {
+static int janus_h2_serve_flush(janus_io_t *io, janus_buffer_t *output, bool *would_block,
+                                bool *progress, janus_error_t *error) {
+    const unsigned char *data;
+    size_t length;
+
+    *would_block = false;
+    if (progress != NULL) {
+        *progress = false;
+    }
+    for (;;) {
         size_t written = 0;
-        int result = janus_io_write(io, data + offset, length - offset, &written);
+        int result;
 
+        length = janus_buffer_length(output);
+        if (length == 0) {
+            return 0;
+        }
+        data = janus_buffer_const_data(output);
+        result = janus_io_write(io, data, length, &written);
         if (result == 0 && written != 0) {
-            offset += written;
+            janus_buffer_consume(output, written);
+            if (progress != NULL) {
+                *progress = true;
+            }
             continue;
         }
-        if (result == 0) {
-            JANUS_ERROR_SET(error, -EIO, "HTTP/2 write made no progress");
-            return -EIO;
+        if (result == -EAGAIN || result == -ETIMEDOUT) {
+            *would_block = true;
+            return 0;
         }
-        JANUS_ERROR_SET(error, result, "HTTP/2 write failed");
-        return result;
+        JANUS_ERROR_SET(error, result != 0 ? result : -EIO, "HTTP/2 write failed");
+        return result != 0 ? result : -EIO;
     }
-    janus_buffer_clear(output);
-    return 0;
+}
+
+static int janus_h2_serve_wait_timeout(const janus_deadline_t *settings,
+                                       const janus_deadline_t *idle) {
+    int64_t timeout = -1;
+
+    if (settings != NULL && settings->active) {
+        int64_t remaining = janus_deadline_remaining_ms(settings);
+
+        if (remaining < 0) {
+            remaining = 0;
+        }
+        timeout = remaining;
+    }
+    if (idle != NULL && idle->active) {
+        int64_t remaining = janus_deadline_remaining_ms(idle);
+
+        if (remaining < 0) {
+            remaining = 0;
+        }
+        if (timeout < 0 || remaining < timeout) {
+            timeout = remaining;
+        }
+    }
+    if (timeout < 0) {
+        return -1;
+    }
+    return timeout > (int64_t)INT_MAX ? INT_MAX : (int)timeout;
 }
 
 int janus_h2_serve_prefix(const janus_router_t *router, janus_io_t *io, const char *peer,
@@ -38,12 +81,14 @@ int janus_h2_serve_prefix(const janus_router_t *router, janus_io_t *io, const ch
     janus_h2_connection_t connection;
     janus_h2_dispatch_t *dispatch;
     janus_h2_settings_t settings;
-    janus_buffer_t output;
+    janus_http_limits_t defaults;
     janus_deadline_t settings_deadline;
+    janus_deadline_t idle_deadline;
+    janus_buffer_t output;
     uint32_t settings_timeout_ms;
-    uint32_t original_recv_timeout = 0;
-    bool timeout_saved = false;
-    bool deadline_armed = false;
+    uint32_t idle_timeout_ms;
+    bool settings_armed = false;
+    bool read_open = true;
     int result = 0;
 
     (void)peer;
@@ -52,15 +97,20 @@ int janus_h2_serve_prefix(const janus_router_t *router, janus_io_t *io, const ch
         JANUS_ERROR_SET(error, -EINVAL, "invalid HTTP/2 serve arguments");
         return -EINVAL;
     }
+    janus_http_limits_defaults(&defaults);
+    settings_timeout_ms =
+        limits != NULL ? limits->h2_settings_timeout_ms : defaults.h2_settings_timeout_ms;
+    idle_timeout_ms = limits != NULL ? limits->h2_idle_timeout_ms : defaults.h2_idle_timeout_ms;
     janus_deadline_clear(&settings_deadline);
-    if (limits != NULL) {
-        settings_timeout_ms = limits->h2_settings_timeout_ms;
-    } else {
-        janus_http_limits_t defaults;
-
-        janus_http_limits_defaults(&defaults);
-        settings_timeout_ms = defaults.h2_settings_timeout_ms;
+    janus_deadline_clear(&idle_deadline);
+    if (idle_timeout_ms != 0) {
+        janus_deadline_set_ms(&idle_deadline, idle_timeout_ms);
     }
+    if (janus_net_set_nonblocking(io->fd, true) != 0) {
+        JANUS_ERROR_SET(error, -EIO, "failed to make the HTTP/2 socket non-blocking");
+        return -EIO;
+    }
+
     janus_h2_settings_defaults(&settings);
     settings.has_max_concurrent_streams = true;
     settings.max_concurrent_streams = 100;
@@ -91,91 +141,122 @@ int janus_h2_serve_prefix(const janus_router_t *router, janus_io_t *io, const ch
             result = -EINVAL;
             goto cleanup;
         }
-        if (janus_buffer_length(&output) != 0) {
-            result = janus_h2_serve_flush(io, &output, error);
+        {
+            bool would_block = false;
+            bool progress = false;
+
+            result = janus_h2_serve_flush(io, &output, &would_block, &progress, error);
             if (result != 0) {
                 goto cleanup;
             }
         }
     }
 
-    while (connection.state != JANUS_H2_CONN_CLOSED && connection.state != JANUS_H2_CONN_ERROR) {
-        unsigned char scratch[4096];
-        size_t bytes_read = 0;
+    while (connection.state != JANUS_H2_CONN_CLOSED && connection.state != JANUS_H2_CONN_ERROR &&
+           (read_open || janus_buffer_length(&output) != 0)) {
+        janus_poll_entry_t entry;
+        janus_error_t poll_error;
+        bool wrote = false;
+        int polled;
+        int timeout_ms;
 
-        if (connection.settings_acked && deadline_armed) {
+        if (connection.settings_acked && settings_armed) {
             janus_deadline_clear(&settings_deadline);
-            deadline_armed = false;
-            if (timeout_saved) {
-                (void)janus_net_set_recv_timeout(io->fd, original_recv_timeout);
-            }
+            settings_armed = false;
         }
-        if (!deadline_armed && !connection.settings_acked &&
+        if (!settings_armed && !connection.settings_acked &&
             connection.state != JANUS_H2_CONN_PREFACE && settings_timeout_ms != 0) {
             janus_deadline_set_ms(&settings_deadline, settings_timeout_ms);
-            deadline_armed = true;
-            if (!timeout_saved && janus_net_get_recv_timeout(io->fd, &original_recv_timeout) == 0) {
-                timeout_saved = true;
-            }
+            settings_armed = true;
         }
-        if (deadline_armed && !connection.settings_acked) {
-            int64_t remaining = janus_deadline_remaining_ms(&settings_deadline);
+        if (settings_armed && janus_deadline_expired(&settings_deadline)) {
+            result = janus_h2_goaway_encode(&output, connection.last_stream_id,
+                                            JANUS_H2_ERROR_SETTINGS_TIMEOUT, NULL, 0);
+            if (result == 0) {
+                bool would_block = false;
 
-            if (remaining <= 0) {
-                result = janus_h2_goaway_encode(&output, connection.last_stream_id,
-                                                JANUS_H2_ERROR_SETTINGS_TIMEOUT, NULL, 0);
+                connection.state = JANUS_H2_CONN_CLOSED;
+                result = janus_h2_serve_flush(io, &output, &would_block, NULL, error);
+            }
+            break;
+        }
+        if (idle_deadline.active && janus_deadline_expired(&idle_deadline)) {
+            break;
+        }
+
+        entry = (janus_poll_entry_t){0};
+        entry.fd = io->fd;
+        entry.want_read = read_open;
+        entry.want_write = janus_buffer_length(&output) != 0;
+        timeout_ms =
+            janus_h2_serve_wait_timeout(settings_armed ? &settings_deadline : NULL, &idle_deadline);
+        janus_error_clear(&poll_error);
+        polled = janus_poll_wait(&entry, 1, timeout_ms, &poll_error);
+        if (polled < 0) {
+            JANUS_ERROR_SET(error, polled, "HTTP/2 poll failed: %s", poll_error.message);
+            result = polled;
+            break;
+        }
+        if (polled == 0) {
+            continue;
+        }
+        if (entry.error && !entry.readable) {
+            read_open = false;
+        }
+
+        if (read_open && entry.readable) {
+            for (;;) {
+                unsigned char scratch[4096];
+                size_t bytes_read = 0;
+
+                result = janus_io_read(io, scratch, sizeof(scratch), &bytes_read);
+                if (result == -EAGAIN || result == -ETIMEDOUT) {
+                    result = 0;
+                    break;
+                }
+                if (result != 0) {
+                    JANUS_ERROR_SET(error, result, "HTTP/2 read failed");
+                    break;
+                }
+                if (bytes_read == 0) {
+                    read_open = false;
+                    break;
+                }
+                if (idle_timeout_ms != 0) {
+                    janus_deadline_set_ms(&idle_deadline, idle_timeout_ms);
+                }
+                result = janus_h2_connection_feed(&connection, scratch, bytes_read, &output, error);
                 if (result == 0) {
-                    connection.state = JANUS_H2_CONN_CLOSED;
-                    result = janus_h2_serve_flush(io, &output, error);
+                    result = janus_h2_dispatch_flush(dispatch, &output, error);
                 }
-                break;
-            }
-            if (timeout_saved) {
-                uint32_t wait_ms = (uint32_t)remaining;
-
-                if (original_recv_timeout != 0 && original_recv_timeout < wait_ms) {
-                    wait_ms = original_recv_timeout;
+                if (result != 0) {
+                    break;
                 }
-                (void)janus_net_set_recv_timeout(io->fd, wait_ms);
-            }
-        }
-
-        result = janus_io_read(io, scratch, sizeof(scratch), &bytes_read);
-        if (result != 0) {
-            if (result == -EAGAIN || result == -ETIMEDOUT) {
-                result = 0;
-                if (deadline_armed && !connection.settings_acked) {
-                    continue;
-                }
-            } else {
-                JANUS_ERROR_SET(error, result, "HTTP/2 read failed");
-            }
-            break;
-        }
-        if (bytes_read == 0) {
-            break;
-        }
-        result = janus_h2_connection_feed(&connection, scratch, bytes_read, &output, error);
-        if (result == 0) {
-            result = janus_h2_dispatch_flush(dispatch, &output, error);
-        }
-        if (janus_buffer_length(&output) != 0) {
-            int flush_result = janus_h2_serve_flush(io, &output, error);
-
-            if (flush_result != 0) {
-                result = flush_result;
-                break;
             }
         }
         if (result != 0) {
+            break;
+        }
+
+        if (janus_buffer_length(&output) != 0 || entry.writable) {
+            bool would_block = false;
+
+            result = janus_h2_serve_flush(io, &output, &would_block, &wrote, error);
+            if (result != 0) {
+                break;
+            }
+        }
+        if (wrote && idle_timeout_ms != 0) {
+            janus_deadline_set_ms(&idle_deadline, idle_timeout_ms);
+        }
+        if (janus_buffer_length(&output) > JANUS_H2_SERVE_MAX_OUTPUT) {
+            JANUS_ERROR_SET(error, -E2BIG, "HTTP/2 output queue exceeded its limit");
+            result = -E2BIG;
             break;
         }
     }
 
 cleanup:
-    if (timeout_saved) {
-        (void)janus_net_set_recv_timeout(io->fd, original_recv_timeout);
-    }
     janus_buffer_free(&output);
     janus_h2_connection_destroy(&connection);
     janus_h2_dispatch_destroy(dispatch);

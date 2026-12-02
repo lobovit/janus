@@ -802,6 +802,8 @@ static const janus_caddy_setting_t janus_caddy_limits_settings[] = {
      offsetof(janus_config_t, limits.max_trailer_count), 1, UINT64_MAX},
     {"h2_settings_timeout_ms", JANUS_CADDY_SETTING_U32,
      offsetof(janus_config_t, limits.h2_settings_timeout_ms), 0, 3600000},
+    {"h2_idle_timeout_ms", JANUS_CADDY_SETTING_U32,
+     offsetof(janus_config_t, limits.h2_idle_timeout_ms), 0, 3600000},
     {"allow_underscore_headers", JANUS_CADDY_SETTING_BOOL,
      offsetof(janus_config_t, limits.allow_underscore_headers), 0, 0},
     {"merge_slashes", JANUS_CADDY_SETTING_BOOL, offsetof(janus_config_t, limits.merge_slashes), 0,
@@ -1141,6 +1143,8 @@ static int janus_caddy_write_runtime_settings(janus_caddy_parser_t *parser,
                                 false) != 0 ||
         janus_caddy_append_u32(parser, "h2_settings_timeout_ms",
                                settings->limits.h2_settings_timeout_ms, false) != 0 ||
+        janus_caddy_append_u32(parser, "h2_idle_timeout_ms", settings->limits.h2_idle_timeout_ms,
+                               false) != 0 ||
         janus_caddy_append_bool(parser, "allow_underscore_headers",
                                 settings->limits.allow_underscore_headers, false) != 0 ||
         janus_caddy_append_bool(parser, "merge_slashes", settings->limits.merge_slashes, false) !=

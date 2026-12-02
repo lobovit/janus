@@ -15,10 +15,10 @@ static const char *const janus_root_keys[] = {"workers", "admin",    "logging", 
                                               "limits",  "timeouts", "proxy"};
 static const char *const janus_admin_keys[] = {"listen"};
 static const char *const janus_limits_keys[] = {
-    "max_request_line",         "max_uri_length",    "max_header_line",   "max_header_bytes",
-    "max_header_count",         "max_method_length", "max_host_length",   "max_body_bytes",
-    "max_chunk_line",           "max_trailer_bytes", "max_trailer_count", "h2_settings_timeout_ms",
-    "allow_underscore_headers", "merge_slashes"};
+    "max_request_line",   "max_uri_length",           "max_header_line",   "max_header_bytes",
+    "max_header_count",   "max_method_length",        "max_host_length",   "max_body_bytes",
+    "max_chunk_line",     "max_trailer_bytes",        "max_trailer_count", "h2_settings_timeout_ms",
+    "h2_idle_timeout_ms", "allow_underscore_headers", "merge_slashes"};
 static const char *const janus_timeout_keys[] = {
     "client_idle_ms", "upstream_connect_ms", "upstream_io_ms", "pool_idle_ms", "poll_interval_ms"};
 static const char *const janus_proxy_keys[] = {"backlog", "max_idle_per_upstream", "max_idle_total",
@@ -993,7 +993,9 @@ static int janus_config_parse_limits(const janus_json_value_t *value, const char
         janus_config_assign_size(value, "max_trailer_count", path, &out->max_trailer_count, error) <
             0 ||
         janus_config_assign_u32(value, "h2_settings_timeout_ms", path, 0, 3600000,
-                                &out->h2_settings_timeout_ms, error) < 0) {
+                                &out->h2_settings_timeout_ms, error) < 0 ||
+        janus_config_assign_u32(value, "h2_idle_timeout_ms", path, 0, 3600000,
+                                &out->h2_idle_timeout_ms, error) < 0) {
         return -1;
     }
     if (janus_config_parse_bool_field(value, "allow_underscore_headers", path,
