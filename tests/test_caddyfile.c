@@ -13,39 +13,40 @@ static int jt_caddy_load(janus_config_t *config, janus_pool_t *pool, const char 
 }
 
 int test_caddyfile_basic(void) {
-    static const char text[] = "{\n"
-                               "    admin 127.0.0.1:2019\n"
-                               "    workers 4\n"
-                               "    log {\n"
-                               "        level debug\n"
-                               "        format json\n"
-                               "    }\n"
-                               "    limits {\n"
-                               "        max_body_bytes 2048\n"
-                               "        merge_slashes false\n"
-                               "    }\n"
-                               "    timeouts {\n"
-                               "        client_idle_ms 1000\n"
-                               "    }\n"
-                               "    proxy {\n"
-                               "        backlog 64\n"
-                               "    }\n"
-                               "}\n"
-                               "\n"
-                               "example.com:8080 {\n"
-                               "    respond \"hello world\" 201\n"
-                               "}\n"
-                               "\n"
-                               ":9090 {\n"
-                               "    tls cert.pem key.pem\n"
-                               "    reverse_proxy 127.0.0.1:9000 https://127.0.0.1:9001 {\n"
-                               "        lb_policy least_conn\n"
-                               "        lb_retries 2\n"
-                               "        health_uri /healthz\n"
-                               "        health_interval_ms 5000\n"
-                               "        health_timeout_ms 1000\n"
-                               "    }\n"
-                               "}\n";
+    static const char text[] =
+        "{\n"
+        "    admin 127.0.0.1:2019\n"
+        "    workers 4\n"
+        "    log {\n"
+        "        level debug\n"
+        "        format json\n"
+        "    }\n"
+        "    limits {\n"
+        "        max_body_bytes 2048\n"
+        "        merge_slashes false\n"
+        "    }\n"
+        "    timeouts {\n"
+        "        client_idle_ms 1000\n"
+        "    }\n"
+        "    proxy {\n"
+        "        backlog 64\n"
+        "    }\n"
+        "}\n"
+        "\n"
+        "example.com:8080 {\n"
+        "    respond \"hello world\" 201\n"
+        "}\n"
+        "\n"
+        ":9090 {\n"
+        "    tls cert.pem key.pem\n"
+        "    reverse_proxy 127.0.0.1:9000 https://127.0.0.1:9001 h2c://127.0.0.1:9002 {\n"
+        "        lb_policy least_conn\n"
+        "        lb_retries 2\n"
+        "        health_uri /healthz\n"
+        "        health_interval_ms 5000\n"
+        "        health_timeout_ms 1000\n"
+        "    }\n"
+        "}\n";
     janus_pool_t *pool = janus_pool_create(0);
     janus_config_t config;
     janus_error_t error;
@@ -81,13 +82,16 @@ int test_caddyfile_basic(void) {
     handler = &config.http.servers[1].routes[0].handlers[0];
     JT_ASSERT_EQ_I64(handler->type, JANUS_HANDLER_REVERSE_PROXY);
     JT_ASSERT_EQ_I64(handler->as.reverse_proxy.lb_policy, JANUS_LB_LEAST_CONN);
-    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstream_count, 2);
+    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstream_count, 3);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.retries, 2);
     JT_ASSERT_STR_EQ(handler->as.reverse_proxy.health_uri, "/healthz");
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.health_interval_ms, 5000);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.health_timeout_ms, 1000);
     JT_ASSERT_STR_EQ(handler->as.reverse_proxy.upstreams[1].address, "127.0.0.1:9001");
     JT_ASSERT(handler->as.reverse_proxy.upstreams[1].tls);
+    JT_ASSERT_STR_EQ(handler->as.reverse_proxy.upstreams[2].address, "127.0.0.1:9002");
+    JT_ASSERT(handler->as.reverse_proxy.upstreams[2].h2c);
+    JT_ASSERT(!handler->as.reverse_proxy.upstreams[2].tls);
 
     janus_pool_destroy(pool);
     return 0;

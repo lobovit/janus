@@ -514,6 +514,7 @@ static int janus_caddy_parse_reverse_proxy(janus_caddy_parser_t *parser, bool *f
         const char *address = upstream.text;
         size_t address_len = upstream.length;
         bool tls = false;
+        bool h2c = false;
 
         if (address_len > 8u && memcmp(address, "https://", 8) == 0) {
             address += 8;
@@ -522,6 +523,10 @@ static int janus_caddy_parse_reverse_proxy(janus_caddy_parser_t *parser, bool *f
         } else if (address_len > 7u && memcmp(address, "http://", 7) == 0) {
             address += 7;
             address_len -= 7u;
+        } else if (address_len > 6u && memcmp(address, "h2c://", 6) == 0) {
+            address += 6;
+            address_len -= 6u;
+            h2c = true;
         }
 
         if (!first_upstream && janus_caddy_append(parser, ",", sizeof(",") - 1u) != 0) {
@@ -532,6 +537,8 @@ static int janus_caddy_parse_reverse_proxy(janus_caddy_parser_t *parser, bool *f
             janus_caddy_append_string(parser, address, address_len) != 0 ||
             (tls &&
              janus_caddy_append(parser, ",\"tls\":true", sizeof(",\"tls\":true") - 1u) != 0) ||
+            (h2c &&
+             janus_caddy_append(parser, ",\"h2c\":true", sizeof(",\"h2c\":true") - 1u) != 0) ||
             janus_caddy_append(parser, "}", sizeof("}") - 1u) != 0) {
             return -1;
         }

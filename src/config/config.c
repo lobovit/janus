@@ -34,9 +34,9 @@ static const char *const janus_respond_keys[] = {"handler", "body", "status", "s
 static const char *const janus_reverse_proxy_keys[] = {
     "handler",    "upstreams",          "lb_policy",        "retries",
     "health_uri", "health_interval_ms", "health_timeout_ms"};
-static const char *const janus_upstream_keys[] = {
-    "address",         "dial", "weight",     "max_fails",
-    "fail_timeout_ms", "tls",  "tls_verify", "tls_server_name"};
+static const char *const janus_upstream_keys[] = {"address",         "dial", "weight", "max_fails",
+                                                  "fail_timeout_ms", "tls",  "h2c",    "tls_verify",
+                                                  "tls_server_name"};
 
 static int janus_config_fail(janus_error_t *error, int code, const char *format, ...)
 #if defined(__clang__)
@@ -315,6 +315,7 @@ static int janus_config_parse_upstream(janus_pool_t *pool, const janus_json_valu
     int64_t max_fails = 3;
     int64_t fail_timeout_ms = 10000;
     bool tls = false;
+    bool h2c = false;
     bool tls_verify = true;
     const char *tls_server_name = NULL;
     size_t tls_server_name_len = 0;
@@ -338,6 +339,7 @@ static int janus_config_parse_upstream(janus_pool_t *pool, const janus_json_valu
         const janus_json_value_t *max_fails_value;
         const janus_json_value_t *fail_timeout_value;
         const janus_json_value_t *tls_value;
+        const janus_json_value_t *h2c_value;
         const janus_json_value_t *tls_verify_value;
         size_t name_index;
 
@@ -388,6 +390,10 @@ static int janus_config_parse_upstream(janus_pool_t *pool, const janus_json_valu
         if (tls_value != NULL && !janus_json_get_bool(tls_value, &tls)) {
             return janus_config_fail(error, -EINVAL, "%s: tls must be a boolean", path);
         }
+        h2c_value = janus_json_object_get_cstr(value, "h2c");
+        if (h2c_value != NULL && !janus_json_get_bool(h2c_value, &h2c)) {
+            return janus_config_fail(error, -EINVAL, "%s: h2c must be a boolean", path);
+        }
         tls_verify_value = janus_json_object_get_cstr(value, "tls_verify");
         if (tls_verify_value != NULL && !janus_json_get_bool(tls_verify_value, &tls_verify)) {
             return janus_config_fail(error, -EINVAL, "%s: tls_verify must be a boolean", path);
@@ -417,6 +423,9 @@ static int janus_config_parse_upstream(janus_pool_t *pool, const janus_json_valu
     if (weight < 1 || weight > 100000) {
         return janus_config_fail(error, -EINVAL, "%s: weight out of range", path);
     }
+    if (tls && h2c) {
+        return janus_config_fail(error, -EINVAL, "%s: tls and h2c are mutually exclusive", path);
+    }
     if (max_fails < 0 || max_fails > 1000) {
         return janus_config_fail(error, -EINVAL, "%s: max_fails out of range", path);
     }
@@ -442,6 +451,7 @@ static int janus_config_parse_upstream(janus_pool_t *pool, const janus_json_valu
     out->max_fails = (uint32_t)max_fails;
     out->fail_timeout_ms = (uint32_t)fail_timeout_ms;
     out->tls = tls;
+    out->h2c = h2c;
     out->tls_verify = tls_verify;
     out->tls_server_name = tls_server_name;
     out->tls_server_name_len = tls_server_name_len;

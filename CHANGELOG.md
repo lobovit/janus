@@ -47,8 +47,7 @@ pre-1.0 convention that breaking changes bump the minor version.
   wiring, request dispatch to router/respond and reverse_proxy over H2 with
   buffered request bodies, queued outbound flow control, fragmented h2c preface
   detection, request/response trailer forwarding and native upstream HTTP/2
-  over TLS ALPN with SETTINGS/window flow control, plus TLS ALPN negotiation
-  and an HPACK fuzz target. Full multiplexing and
-  upstream h2c are not implemented yet.
+  over TLS ALPN and h2c with SETTINGS/window flow control, plus TLS ALPN
+  negotiation and an HPACK fuzz target. Full multiplexing is not implemented yet.
 - Linux and Windows CI, ASan/UBSan coverage, clang-tidy/static analysis and
   libFuzzer smoke targets.

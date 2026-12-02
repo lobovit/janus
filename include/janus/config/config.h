@@ -50,6 +50,7 @@ typedef struct janus_upstream_config {
     uint32_t max_fails;
     uint32_t fail_timeout_ms;
     bool tls;
+    bool h2c;
     bool tls_verify;
     const char *tls_server_name;
     size_t tls_server_name_len;

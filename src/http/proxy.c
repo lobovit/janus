@@ -1242,7 +1242,7 @@ static int janus_proxy_connect_one(const janus_upstream_config_t *upstream, janu
 
     *tls_out = NULL;
     *h2_out = false;
-    if (janus_proxy_pool_acquire_usable(upstream, &fd, tls_out)) {
+    if (!upstream->h2c && janus_proxy_pool_acquire_usable(upstream, &fd, tls_out)) {
         *fd_out = fd;
         *from_pool_out = true;
         (void)janus_net_set_nodelay(fd, true);
@@ -1277,6 +1277,13 @@ static int janus_proxy_connect_one(const janus_upstream_config_t *upstream, janu
     (void)janus_net_set_nodelay(fd, true);
     (void)janus_net_set_recv_timeout(fd, janus_proxy_runtime.io_timeout_ms);
     (void)janus_net_set_send_timeout(fd, janus_proxy_runtime.io_timeout_ms);
+
+    if (upstream->h2c) {
+        *h2_out = true;
+        *fd_out = fd;
+        *from_pool_out = false;
+        return 0;
+    }
 
 #if defined(JANUS_TLS)
     if (upstream->tls) {
@@ -1636,7 +1643,8 @@ static int janus_http_proxy_request_impl(const janus_reverse_proxy_config_t *con
         if (upstream_h2) {
             janus_h2_client_response_init(&h2_response, client->pool);
             h2_response_initialized = true;
-            result = janus_h2_client_request(&upstream_io, request, "https", body, body_length,
+            result = janus_h2_client_request(&upstream_io, request,
+                                             upstream->h2c ? "http" : "https", body, body_length,
                                              trailers, client->pool, &h2_response, error);
             if (result != 0) {
                 janus_proxy_health_record(upstream, false);
