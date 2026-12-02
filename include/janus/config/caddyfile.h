@@ -20,7 +20,8 @@
  *
  * Supported subset: optional global block with `admin`, `log`, `workers`,
  * `limits`, `timeouts` and `proxy`, then site blocks with `tls`, `respond` and
- * `reverse_proxy` directives.
+ * `reverse_proxy` directives. `reverse_proxy` upstreams may use `https://` to
+ * enable upstream TLS.
  *
  * Return: 0 on success, negative errno on failure.
  */

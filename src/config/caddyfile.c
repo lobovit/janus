@@ -511,12 +511,27 @@ static int janus_caddy_parse_reverse_proxy(janus_caddy_parser_t *parser, bool *f
     }
 
     for (;;) {
+        const char *address = upstream.text;
+        size_t address_len = upstream.length;
+        bool tls = false;
+
+        if (address_len > 8u && memcmp(address, "https://", 8) == 0) {
+            address += 8;
+            address_len -= 8u;
+            tls = true;
+        } else if (address_len > 7u && memcmp(address, "http://", 7) == 0) {
+            address += 7;
+            address_len -= 7u;
+        }
+
         if (!first_upstream && janus_caddy_append(parser, ",", sizeof(",") - 1u) != 0) {
             return -1;
         }
         first_upstream = false;
         if (janus_caddy_append(parser, "{\"address\":", sizeof("{\"address\":") - 1u) != 0 ||
-            janus_caddy_append_string(parser, upstream.text, upstream.length) != 0 ||
+            janus_caddy_append_string(parser, address, address_len) != 0 ||
+            (tls &&
+             janus_caddy_append(parser, ",\"tls\":true", sizeof(",\"tls\":true") - 1u) != 0) ||
             janus_caddy_append(parser, "}", sizeof("}") - 1u) != 0) {
             return -1;
         }
@@ -907,7 +922,8 @@ static int janus_caddy_parse_setting_block(janus_caddy_parser_t *parser, const c
 }
 static int janus_caddy_parse_global(janus_caddy_parser_t *parser, char *admin, size_t *admin_len,
                                     char *level, size_t *level_len, char *format,
-                                    size_t *format_len, int *workers, janus_config_t *settings) {
+                                    size_t *format_len, int *workers, bool *admin_set,
+                                    janus_config_t *settings) {
     janus_caddy_token_t token;
 
     if (janus_caddy_expect(parser, JANUS_CADDY_TOKEN_LBRACE, &token) != 0) {
@@ -942,6 +958,7 @@ static int janus_caddy_parse_global(janus_caddy_parser_t *parser, char *admin, s
                 janus_caddy_consume_line_end(parser) != 0) {
                 return -1;
             }
+            *admin_set = true;
         } else if (token.length == 3 && memcmp(token.text, "log", 3) == 0) {
             janus_caddy_token_t next;
 
@@ -1152,6 +1169,7 @@ int janus_caddyfile_to_json(const char *text, size_t length, const janus_json_li
     char format[16] = "text";
     size_t format_len = sizeof("text") - 1u;
     int workers = 0;
+    bool admin_set = false;
     janus_config_t settings;
     bool first_server = true;
 
@@ -1181,15 +1199,22 @@ int janus_caddyfile_to_json(const char *text, size_t length, const janus_json_li
     }
     if (token.type == JANUS_CADDY_TOKEN_LBRACE) {
         if (janus_caddy_parse_global(&parser, admin, &admin_len, level, &level_len, format,
-                                     &format_len, &workers, &settings) != 0) {
+                                     &format_len, &workers, &admin_set, &settings) != 0) {
             return -1;
         }
     }
 
-    if (janus_caddy_appendf(&parser, "{\"workers\":%d,\"admin\":{\"listen\":", workers) != 0 ||
-        janus_caddy_append_string(&parser, admin, admin_len) != 0 ||
-        janus_caddy_append(
-            &parser, "},\"logging\":{\"level\":", sizeof("},\"logging\":{\"level\":") - 1u) != 0 ||
+    if (janus_caddy_appendf(&parser, "{\"workers\":%d", workers) != 0) {
+        return -1;
+    }
+    if (admin_set && (janus_caddy_append(&parser, ",\"admin\":{\"listen\":",
+                                         sizeof(",\"admin\":{\"listen\":") - 1u) != 0 ||
+                      janus_caddy_append_string(&parser, admin, admin_len) != 0 ||
+                      janus_caddy_append(&parser, "}", sizeof("}") - 1u) != 0)) {
+        return -1;
+    }
+    if (janus_caddy_append(
+            &parser, ",\"logging\":{\"level\":", sizeof(",\"logging\":{\"level\":") - 1u) != 0 ||
         janus_caddy_append_string(&parser, level, level_len) != 0 ||
         janus_caddy_append(&parser, ",\"format\":", sizeof(",\"format\":") - 1u) != 0 ||
         janus_caddy_append_string(&parser, format, format_len) != 0 ||

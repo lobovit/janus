@@ -49,6 +49,10 @@ typedef struct janus_upstream_config {
     uint32_t weight;
     uint32_t max_fails;
     uint32_t fail_timeout_ms;
+    bool tls;
+    bool tls_verify;
+    const char *tls_server_name;
+    size_t tls_server_name_len;
 } janus_upstream_config_t;
 
 typedef struct janus_respond_config {
@@ -115,6 +119,7 @@ typedef struct janus_http_app_config {
 typedef struct janus_admin_config {
     const char *listen;
     size_t listen_len;
+    bool enabled;
 } janus_admin_config_t;
 
 typedef struct janus_logging_config {

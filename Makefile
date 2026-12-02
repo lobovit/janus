@@ -89,6 +89,7 @@ LIB_SRC := \
   src/platform/net.c \
   src/platform/io.c \
   src/platform/thread.c \
+  src/http/h2.c \
   src/http/status.c \
   src/http/limits.c \
   src/http/method.c \
@@ -104,7 +105,8 @@ LIB_SRC := \
   src/http/router.c \
   src/http/proxy.c \
   src/http/connection.c \
-  src/server/server.c
+  src/server/server.c \
+  src/server/metrics.c
 
 ifeq ($(TLS),1)
   LIB_SRC += $(TLS_SRC)
@@ -122,6 +124,7 @@ TEST_SRC := \
   tests/test_net_io.c \
   tests/test_thread.c \
   tests/test_deadline.c \
+  tests/test_h2.c \
   tests/test_http_headers.c \
   tests/test_http_uri.c \
   tests/test_http_parser.c \
@@ -132,7 +135,8 @@ TEST_SRC := \
   tests/test_config.c \
   tests/test_caddyfile.c \
   tests/test_router.c \
-  tests/test_connection.c
+  tests/test_connection.c \
+  tests/test_metrics.c
 
 ifeq ($(TLS),1)
   TEST_SRC += $(TLS_TEST_SRC)

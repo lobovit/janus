@@ -38,7 +38,7 @@ int test_caddyfile_basic(void) {
                                "\n"
                                ":9090 {\n"
                                "    tls cert.pem key.pem\n"
-                               "    reverse_proxy 127.0.0.1:9000 127.0.0.1:9001 {\n"
+                               "    reverse_proxy 127.0.0.1:9000 https://127.0.0.1:9001 {\n"
                                "        lb_policy least_conn\n"
                                "        lb_retries 2\n"
                                "        health_uri /healthz\n"
@@ -54,6 +54,7 @@ int test_caddyfile_basic(void) {
     JT_ASSERT_NOT_NULL(pool);
     JT_ASSERT_EQ_I64(jt_caddy_load(&config, pool, text, &error), 0);
     JT_ASSERT_STR_EQ(config.admin.listen, "127.0.0.1:2019");
+    JT_ASSERT(config.admin.enabled);
     JT_ASSERT_EQ_U64(config.workers, 4);
     JT_ASSERT_EQ_I64(config.logging.level, JANUS_LOG_DEBUG);
     JT_ASSERT(config.logging.json);
@@ -86,6 +87,7 @@ int test_caddyfile_basic(void) {
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.health_interval_ms, 5000);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.health_timeout_ms, 1000);
     JT_ASSERT_STR_EQ(handler->as.reverse_proxy.upstreams[1].address, "127.0.0.1:9001");
+    JT_ASSERT(handler->as.reverse_proxy.upstreams[1].tls);
 
     janus_pool_destroy(pool);
     return 0;
@@ -112,6 +114,7 @@ int test_caddyfile_path_and_defaults(void) {
     janus_pool_reset(pool);
     JT_ASSERT_EQ_I64(jt_caddy_load(&config, pool, defaults_text, &error), 0);
     JT_ASSERT_STR_EQ(config.admin.listen, "127.0.0.1:2019");
+    JT_ASSERT(!config.admin.enabled);
     JT_ASSERT_EQ_U64(config.workers, 0);
     JT_ASSERT_EQ_I64(config.logging.level, JANUS_LOG_INFO);
     JT_ASSERT(!config.logging.json);

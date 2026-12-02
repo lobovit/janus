@@ -30,5 +30,11 @@ pre-1.0 convention that breaking changes bump the minor version.
 - Runtime-configurable HTTP limits, client/upstream/pool timeouts, listener
   backlog and upstream pool sizing via `limits`, `timeouts` and `proxy` blocks.
 - Seed corpora for the HTTP and JSON fuzz targets.
+- HTTPS upstreams with SNI, hostname verification, `tls_verify` override and
+  pooled TLS sessions.
+- Admin `/metrics` and `/healthz` endpoints with request, connection, byte and
+  upstream-error counters.
+- HTTP/2 foundation: frame-header codec and HPACK static/literal encoding and
+  decoding (no Huffman, multiplexing or connection wiring yet).
 - Linux and Windows CI, ASan/UBSan coverage, clang-tidy/static analysis and
   libFuzzer smoke targets.

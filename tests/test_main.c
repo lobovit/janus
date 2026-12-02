@@ -69,6 +69,9 @@ int main(void) {
         {"connection: reverse_proxy pool", test_connection_reverse_proxy_pool},
         {"connection: reverse_proxy retry", test_connection_reverse_proxy_retry},
         {"connection: reverse_proxy health", test_connection_reverse_proxy_health},
+        {"metrics: render", test_metrics_render},
+        {"h2: frame header", test_h2_frame_header},
+        {"h2: hpack static and literal", test_h2_hpack},
 #if defined(JANUS_TLS)
         {"tls: handshake and echo", test_tls_handshake},
 #endif

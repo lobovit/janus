@@ -120,6 +120,9 @@ technical reason.
 - **Config adapter:** emit canonical JSON and let the typed validator be the
   single source of truth. Unknown directives/fields must be rejected. Runtime
   tuning belongs in `limits`, `timeouts` or `proxy`, not in C literals.
+- **Observability:** counters live in `src/server/metrics.c`; the explicit
+  `admin` listener serves `/metrics` and `/healthz`. Do not add a public
+  metrics route to normal HTTP listeners.
 - **Platform code:** provide both POSIX and Windows implementations or a guarded
   fallback; keep public headers free of platform headers where practical.
 

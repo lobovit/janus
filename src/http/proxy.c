@@ -14,6 +14,9 @@
 #include "janus/http/response.h"
 #include "janus/platform/net.h"
 #include "janus/platform/thread.h"
+#if defined(JANUS_TLS)
+#include "janus/platform/tls.h"
+#endif
 
 enum {
     JANUS_PROXY_READ_CHUNK = 8192,
@@ -49,6 +52,7 @@ typedef struct janus_proxy_response_meta {
 
 typedef struct janus_proxy_pool_entry {
     janus_socket_t fd;
+    void *tls;
     const janus_upstream_config_t *upstream;
     uint64_t last_used_ns;
     struct janus_proxy_pool_entry *next;
@@ -76,6 +80,10 @@ static janus_proxy_pool_entry_t *janus_proxy_pool;
 static size_t janus_proxy_pool_count;
 static janus_proxy_health_entry_t *janus_proxy_health;
 static janus_proxy_health_target_t *janus_proxy_health_targets;
+#if defined(JANUS_TLS)
+static janus_tls_client_context_t *janus_proxy_tls_verify;
+static janus_tls_client_context_t *janus_proxy_tls_insecure;
+#endif
 static janus_thread_t janus_proxy_health_thread;
 static janus_logger_t *janus_proxy_health_logger;
 static atomic_bool janus_proxy_health_stop;
@@ -90,6 +98,48 @@ static void janus_proxy_lock_acquire(void) {
 
 static void janus_proxy_lock_release(void) {
     atomic_flag_clear_explicit(&janus_proxy_lock, memory_order_release);
+}
+
+#if defined(JANUS_TLS)
+static janus_tls_client_context_t *janus_proxy_tls_context_get(bool verify) {
+    janus_tls_client_context_t **slot =
+        verify ? &janus_proxy_tls_verify : &janus_proxy_tls_insecure;
+    janus_tls_client_context_t *context;
+    janus_tls_client_context_t *created = NULL;
+    janus_error_t error;
+
+    janus_proxy_lock_acquire();
+    context = *slot;
+    janus_proxy_lock_release();
+    if (context != NULL) {
+        return context;
+    }
+
+    janus_error_clear(&error);
+    if (janus_tls_client_context_create(verify, &created, &error) != 0) {
+        return NULL;
+    }
+
+    janus_proxy_lock_acquire();
+    if (*slot == NULL) {
+        *slot = created;
+        created = NULL;
+    }
+    context = *slot;
+    janus_proxy_lock_release();
+    janus_tls_client_context_destroy(created);
+    return context;
+}
+#endif
+
+static void janus_proxy_pool_entry_discard(janus_proxy_pool_entry_t *entry) {
+#if defined(JANUS_TLS)
+    if (entry->tls != NULL) {
+        janus_tls_connection_destroy((janus_tls_connection_t *)entry->tls);
+    }
+#endif
+    janus_net_close(entry->fd);
+    free(entry);
 }
 
 void janus_http_proxy_set_runtime(const janus_config_t *config) {
@@ -191,7 +241,7 @@ static void janus_proxy_health_record(const janus_upstream_config_t *upstream, b
 }
 
 static bool janus_proxy_pool_acquire(const janus_upstream_config_t *upstream,
-                                     janus_socket_t *fd_out) {
+                                     janus_socket_t *fd_out, void **tls_out) {
     janus_proxy_pool_entry_t **link;
     janus_proxy_pool_entry_t *expired = NULL;
     janus_proxy_pool_entry_t *found = NULL;
@@ -221,31 +271,37 @@ static bool janus_proxy_pool_acquire(const janus_upstream_config_t *upstream,
     while (expired != NULL) {
         janus_proxy_pool_entry_t *next = expired->next;
 
-        janus_net_close(expired->fd);
-        free(expired);
+        janus_proxy_pool_entry_discard(expired);
         expired = next;
     }
     if (found != NULL) {
-        janus_socket_t fd = found->fd;
-
+        *fd_out = found->fd;
+        *tls_out = found->tls;
         free(found);
-        *fd_out = fd;
         return true;
     }
     return false;
 }
+
 static bool janus_proxy_pool_acquire_usable(const janus_upstream_config_t *upstream,
-                                            janus_socket_t *fd_out) {
-    while (janus_proxy_pool_acquire(upstream, fd_out)) {
+                                            janus_socket_t *fd_out, void **tls_out) {
+    while (janus_proxy_pool_acquire(upstream, fd_out, tls_out)) {
         if (janus_net_idle_connection_usable(*fd_out)) {
             return true;
         }
+#if defined(JANUS_TLS)
+        if (*tls_out != NULL) {
+            janus_tls_connection_destroy((janus_tls_connection_t *)*tls_out);
+            *tls_out = NULL;
+        }
+#endif
         janus_net_close(*fd_out);
     }
     return false;
 }
 
-static void janus_proxy_pool_release(const janus_upstream_config_t *upstream, janus_socket_t fd) {
+static void janus_proxy_pool_release(const janus_upstream_config_t *upstream, janus_socket_t fd,
+                                     void *tls) {
     janus_proxy_pool_entry_t *entry;
     size_t per_upstream = 0;
 
@@ -255,6 +311,11 @@ static void janus_proxy_pool_release(const janus_upstream_config_t *upstream, ja
 
     entry = (janus_proxy_pool_entry_t *)malloc(sizeof(*entry));
     if (entry == NULL) {
+#if defined(JANUS_TLS)
+        if (tls != NULL) {
+            janus_tls_connection_destroy((janus_tls_connection_t *)tls);
+        }
+#endif
         janus_net_close(fd);
         return;
     }
@@ -263,6 +324,11 @@ static void janus_proxy_pool_release(const janus_upstream_config_t *upstream, ja
     if (janus_proxy_pool_count >= janus_proxy_runtime.max_idle_total) {
         janus_proxy_lock_release();
         free(entry);
+#if defined(JANUS_TLS)
+        if (tls != NULL) {
+            janus_tls_connection_destroy((janus_tls_connection_t *)tls);
+        }
+#endif
         janus_net_close(fd);
         return;
     }
@@ -279,11 +345,17 @@ static void janus_proxy_pool_release(const janus_upstream_config_t *upstream, ja
     if (per_upstream >= janus_proxy_runtime.max_idle_per_upstream) {
         janus_proxy_lock_release();
         free(entry);
+#if defined(JANUS_TLS)
+        if (tls != NULL) {
+            janus_tls_connection_destroy((janus_tls_connection_t *)tls);
+        }
+#endif
         janus_net_close(fd);
         return;
     }
 
     entry->fd = fd;
+    entry->tls = tls;
     entry->upstream = upstream;
     entry->last_used_ns = janus_monotonic_ns();
     entry->next = janus_proxy_pool;
@@ -308,8 +380,7 @@ void janus_http_proxy_shutdown(void) {
     while (pool_entry != NULL) {
         janus_proxy_pool_entry_t *next = pool_entry->next;
 
-        janus_net_close(pool_entry->fd);
-        free(pool_entry);
+        janus_proxy_pool_entry_discard(pool_entry);
         pool_entry = next;
     }
     while (health_entry != NULL) {
@@ -318,6 +389,12 @@ void janus_http_proxy_shutdown(void) {
         free(health_entry);
         health_entry = next;
     }
+#if defined(JANUS_TLS)
+    janus_tls_client_context_destroy(janus_proxy_tls_verify);
+    janus_tls_client_context_destroy(janus_proxy_tls_insecure);
+    janus_proxy_tls_verify = NULL;
+    janus_proxy_tls_insecure = NULL;
+#endif
 }
 
 typedef struct janus_proxy_sink {
@@ -975,14 +1052,15 @@ static size_t janus_proxy_select_start(const janus_reverse_proxy_config_t *confi
 }
 
 static int janus_proxy_connect_one(const janus_upstream_config_t *upstream, janus_socket_t *fd_out,
-                                   bool *from_pool_out, janus_error_t *error) {
+                                   void **tls_out, bool *from_pool_out, janus_error_t *error) {
     char connect_host[256];
     const char *host = upstream->host;
     janus_socket_t fd = JANUS_INVALID_SOCKET;
     janus_error_t local_error;
     int result;
 
-    if (janus_proxy_pool_acquire_usable(upstream, &fd)) {
+    *tls_out = NULL;
+    if (janus_proxy_pool_acquire_usable(upstream, &fd, tls_out)) {
         *fd_out = fd;
         *from_pool_out = true;
         (void)janus_net_set_nodelay(fd, true);
@@ -1017,6 +1095,34 @@ static int janus_proxy_connect_one(const janus_upstream_config_t *upstream, janu
     (void)janus_net_set_nodelay(fd, true);
     (void)janus_net_set_recv_timeout(fd, janus_proxy_runtime.io_timeout_ms);
     (void)janus_net_set_send_timeout(fd, janus_proxy_runtime.io_timeout_ms);
+
+#if defined(JANUS_TLS)
+    if (upstream->tls) {
+        janus_tls_client_context_t *context = janus_proxy_tls_context_get(upstream->tls_verify);
+        const char *server_name =
+            upstream->tls_server_name != NULL ? upstream->tls_server_name : upstream->host;
+
+        if (context == NULL) {
+            janus_net_close(fd);
+            JANUS_ERROR_SET(error, -EIO, "failed to initialize upstream TLS context");
+            return -EIO;
+        }
+        janus_error_clear(&local_error);
+        if (janus_tls_client_connect(context, fd, server_name, (janus_tls_connection_t **)tls_out,
+                                     &local_error) != 0) {
+            janus_net_close(fd);
+            JANUS_ERROR_SET(error, -EIO, "upstream TLS handshake failed: %s", local_error.message);
+            return -EIO;
+        }
+    }
+#else
+    if (upstream->tls) {
+        janus_net_close(fd);
+        JANUS_ERROR_SET(error, -ENOTSUP, "upstream TLS requires a TLS-enabled build");
+        return -ENOTSUP;
+    }
+#endif
+
     *fd_out = fd;
     *from_pool_out = false;
     return 0;
@@ -1025,8 +1131,8 @@ static int janus_proxy_connect_one(const janus_upstream_config_t *upstream, janu
 static int janus_proxy_connect_upstreams(const janus_reverse_proxy_config_t *config,
                                          size_t start_index,
                                          const janus_upstream_config_t **upstream_out,
-                                         janus_socket_t *fd_out, bool *from_pool_out,
-                                         janus_error_t *error) {
+                                         janus_socket_t *fd_out, void **tls_out,
+                                         bool *from_pool_out, janus_error_t *error) {
     size_t count = config->upstream_count;
     size_t attempt;
     int last_error = -EIO;
@@ -1043,7 +1149,7 @@ static int janus_proxy_connect_upstreams(const janus_reverse_proxy_config_t *con
         }
         any_available = true;
 
-        result = janus_proxy_connect_one(upstream, fd_out, &from_pool, error);
+        result = janus_proxy_connect_one(upstream, fd_out, tls_out, &from_pool, error);
         if (result == 0) {
             *upstream_out = upstream;
             *from_pool_out = from_pool;
@@ -1228,6 +1334,7 @@ int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
                              bool *started_out, janus_error_t *error) {
     const janus_upstream_config_t *upstream = NULL;
     janus_socket_t upstream_fd = JANUS_INVALID_SOCKET;
+    void *upstream_tls = NULL;
     janus_io_t upstream_io;
     janus_buffer_t outgoing;
     janus_buffer_t input;
@@ -1285,7 +1392,7 @@ int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
         upstream = NULL;
 
         result = janus_proxy_connect_upstreams(config, attempt_start, &upstream, &upstream_fd,
-                                               &from_pool, error);
+                                               &upstream_tls, &from_pool, error);
         if (result != 0) {
             break;
         }
@@ -1298,11 +1405,18 @@ int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
         }
 
         janus_io_init(&upstream_io, upstream_fd);
+        janus_io_set_tls(&upstream_io, upstream_tls);
         result = janus_proxy_write_all(&upstream_io, janus_buffer_const_data(&outgoing),
                                        janus_buffer_length(&outgoing), error);
         if (result != 0) {
             janus_proxy_health_record(upstream, false);
             if (attempt + 1u < max_attempts) {
+#if defined(JANUS_TLS)
+                if (upstream_tls != NULL) {
+                    janus_tls_connection_destroy((janus_tls_connection_t *)upstream_tls);
+                    upstream_tls = NULL;
+                }
+#endif
                 janus_net_close(upstream_fd);
                 upstream_fd = JANUS_INVALID_SOCKET;
                 continue;
@@ -1314,6 +1428,12 @@ int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
         if (result != 0) {
             janus_proxy_health_record(upstream, false);
             if (attempt + 1u < max_attempts) {
+#if defined(JANUS_TLS)
+                if (upstream_tls != NULL) {
+                    janus_tls_connection_destroy((janus_tls_connection_t *)upstream_tls);
+                    upstream_tls = NULL;
+                }
+#endif
                 janus_net_close(upstream_fd);
                 upstream_fd = JANUS_INVALID_SOCKET;
                 continue;
@@ -1366,14 +1486,26 @@ int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
 
     if (janus_net_is_valid(upstream_fd)) {
         if (success && meta.keep_alive && !no_body && janus_buffer_length(&input) == 0) {
-            janus_proxy_pool_release(upstream, upstream_fd);
+            janus_proxy_pool_release(upstream, upstream_fd, upstream_tls);
+            upstream_tls = NULL;
         } else {
+#if defined(JANUS_TLS)
+            if (upstream_tls != NULL) {
+                janus_tls_connection_destroy((janus_tls_connection_t *)upstream_tls);
+                upstream_tls = NULL;
+            }
+#endif
             janus_net_close(upstream_fd);
         }
         upstream_fd = JANUS_INVALID_SOCKET;
     }
 
 out:
+#if defined(JANUS_TLS)
+    if (upstream_tls != NULL) {
+        janus_tls_connection_destroy((janus_tls_connection_t *)upstream_tls);
+    }
+#endif
     if (janus_net_is_valid(upstream_fd)) {
         janus_net_close(upstream_fd);
     }
@@ -1393,6 +1525,7 @@ static int janus_proxy_health_probe(const janus_upstream_config_t *upstream, con
     unsigned char response[4096];
     const char *host = upstream->host;
     janus_socket_t fd = JANUS_INVALID_SOCKET;
+    void *tls = NULL;
     janus_io_t io;
     janus_error_t local_error;
     size_t used = 0;
@@ -1426,17 +1559,50 @@ static int janus_proxy_health_probe(const janus_upstream_config_t *upstream, con
     (void)janus_net_set_recv_timeout(fd, timeout_ms);
     (void)janus_net_set_send_timeout(fd, timeout_ms);
 
+#if defined(JANUS_TLS)
+    if (upstream->tls) {
+        janus_tls_client_context_t *context = janus_proxy_tls_context_get(upstream->tls_verify);
+        const char *server_name =
+            upstream->tls_server_name != NULL ? upstream->tls_server_name : upstream->host;
+
+        if (context == NULL) {
+            janus_net_close(fd);
+            JANUS_ERROR_SET(error, -EIO, "failed to initialize health TLS context");
+            return -EIO;
+        }
+        janus_error_clear(&local_error);
+        if (janus_tls_client_connect(context, fd, server_name, (janus_tls_connection_t **)&tls,
+                                     &local_error) != 0) {
+            janus_net_close(fd);
+            JANUS_ERROR_SET(error, -EIO, "health TLS handshake failed: %s", local_error.message);
+            return -EIO;
+        }
+    }
+#else
+    if (upstream->tls) {
+        janus_net_close(fd);
+        JANUS_ERROR_SET(error, -ENOTSUP, "upstream TLS requires a TLS-enabled build");
+        return -ENOTSUP;
+    }
+#endif
+
     written = snprintf(request, sizeof(request),
                        "GET %.*s HTTP/1.1\r\nHost: %.*s\r\nConnection: close\r\n"
                        "User-Agent: janus-health\r\n\r\n",
                        (int)uri_len, uri, (int)upstream->address_len, upstream->address);
     if (written < 0 || (size_t)written >= sizeof(request)) {
+#if defined(JANUS_TLS)
+        if (tls != NULL) {
+            janus_tls_connection_destroy((janus_tls_connection_t *)tls);
+        }
+#endif
         janus_net_close(fd);
         JANUS_ERROR_SET(error, -E2BIG, "health probe request too long");
         return -E2BIG;
     }
 
     janus_io_init(&io, fd);
+    janus_io_set_tls(&io, tls);
     result =
         janus_proxy_write_all(&io, (const unsigned char *)request, (size_t)written, &local_error);
     if (result == 0) {
@@ -1459,6 +1625,11 @@ static int janus_proxy_health_probe(const janus_upstream_config_t *upstream, con
         }
     }
 
+#if defined(JANUS_TLS)
+    if (tls != NULL) {
+        janus_tls_connection_destroy((janus_tls_connection_t *)tls);
+    }
+#endif
     janus_net_close(fd);
 
     if (result != 0) {

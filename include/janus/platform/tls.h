@@ -14,6 +14,7 @@
 #include "janus/platform/net.h"
 
 typedef struct janus_tls_context janus_tls_context_t;
+typedef struct janus_tls_client_context janus_tls_client_context_t;
 typedef struct janus_tls_connection janus_tls_connection_t;
 
 int janus_tls_context_create(const char *cert_path, const char *key_path, janus_tls_context_t **out,
@@ -22,6 +23,12 @@ void janus_tls_context_destroy(janus_tls_context_t *context);
 
 int janus_tls_accept(janus_tls_context_t *context, janus_socket_t fd, janus_tls_connection_t **out,
                      janus_error_t *error);
+int janus_tls_client_context_create(bool verify, janus_tls_client_context_t **out,
+                                    janus_error_t *error);
+void janus_tls_client_context_destroy(janus_tls_client_context_t *context);
+int janus_tls_client_connect(janus_tls_client_context_t *context, janus_socket_t fd,
+                             const char *server_name, janus_tls_connection_t **out,
+                             janus_error_t *error);
 void janus_tls_connection_destroy(janus_tls_connection_t *connection);
 
 int janus_tls_read(janus_tls_connection_t *connection, void *buffer, size_t length,

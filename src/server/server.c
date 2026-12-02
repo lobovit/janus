@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +13,7 @@
 #include "janus/platform/net.h"
 #include "janus/platform/thread.h"
 #include "janus/platform/tls.h"
+#include "janus/server/metrics.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -214,6 +216,139 @@ static int janus_server_poll(janus_server_poll_entry_t *entries, size_t count, i
 #endif
 }
 
+typedef struct janus_server_admin {
+    janus_socket_t fd;
+    janus_logger_t *logger;
+    atomic_bool stop;
+} janus_server_admin_t;
+
+static int janus_server_write_all(janus_io_t *io, const void *data, size_t length) {
+    const unsigned char *bytes = (const unsigned char *)data;
+    size_t offset = 0;
+
+    while (offset < length) {
+        size_t written = 0;
+        int result = janus_io_write(io, bytes + offset, length - offset, &written);
+
+        if (result != 0 || written == 0) {
+            return -1;
+        }
+        offset += written;
+    }
+    return 0;
+}
+
+static void janus_server_admin_serve(janus_io_t *io) {
+    char request[2048];
+    janus_buffer_t body;
+    char header[256];
+    size_t used = 0;
+    size_t header_len;
+    const char *path;
+    const char *path_end;
+    int status = 200;
+    bool metrics = false;
+    bool health = false;
+
+    while (used < sizeof(request) - 1u) {
+        size_t bytes_read = 0;
+
+        if (janus_io_read(io, request + used, sizeof(request) - 1u - used, &bytes_read) != 0 ||
+            bytes_read == 0) {
+            return;
+        }
+        used += bytes_read;
+        request[used] = '\0';
+        if (memchr(request, '\n', used) != NULL) {
+            break;
+        }
+    }
+
+    path = memchr(request, ' ', used);
+    if (path == NULL) {
+        return;
+    }
+    path++;
+    path_end = memchr(path, ' ', used - (size_t)(path - request));
+    if (path_end == NULL) {
+        return;
+    }
+    metrics = (size_t)(path_end - path) == 8u && memcmp(path, "/metrics", 8) == 0;
+    health = (size_t)(path_end - path) == 8u && memcmp(path, "/healthz", 8) == 0;
+
+    if (janus_buffer_init(&body, 512) != 0) {
+        return;
+    }
+    if (metrics) {
+        if (janus_metrics_render(&body) != 0) {
+            janus_buffer_clear(&body);
+            (void)janus_buffer_append_str(&body, "metrics unavailable\n");
+            status = 500;
+        }
+    } else if (health) {
+        (void)janus_buffer_append_str(&body, "ok\n");
+    } else {
+        (void)janus_buffer_append_str(&body, "not found\n");
+        status = 404;
+    }
+
+    header_len = (size_t)snprintf(
+        header, sizeof(header),
+        "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\n"
+        "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+        status, status == 200 ? "OK" : (status == 404 ? "Not Found" : "Internal Server Error"),
+        janus_buffer_length(&body));
+    if (header_len < sizeof(header)) {
+        (void)janus_server_write_all(io, header, header_len);
+        (void)janus_server_write_all(io, janus_buffer_const_data(&body),
+                                     janus_buffer_length(&body));
+    }
+    janus_buffer_free(&body);
+}
+
+static int janus_server_admin_main(void *argument) {
+    janus_server_admin_t *admin = (janus_server_admin_t *)argument;
+
+    while (!atomic_load_explicit(&admin->stop, memory_order_acquire)) {
+        janus_server_poll_entry_t entry;
+        janus_error_t poll_error;
+        int polled;
+
+        entry.fd = admin->fd;
+        entry.readable = false;
+        janus_error_clear(&poll_error);
+        polled = janus_server_poll(&entry, 1, 500, &poll_error);
+        if (polled < 0) {
+            if (admin->logger != NULL) {
+                JANUS_LOG_WARN(admin->logger, "admin", "poll failed: %s", poll_error.message);
+            }
+            break;
+        }
+        if (polled == 0 || !entry.readable) {
+            continue;
+        }
+        for (;;) {
+            janus_socket_t client = JANUS_INVALID_SOCKET;
+            char peer[64];
+            janus_io_t io;
+            int result = janus_net_accept(admin->fd, &client, peer, sizeof(peer), NULL);
+
+            if (result == -EAGAIN) {
+                break;
+            }
+            if (result != 0) {
+                break;
+            }
+            (void)janus_net_set_nonblocking(client, false);
+            (void)janus_net_set_recv_timeout(client, 5000);
+            (void)janus_net_set_send_timeout(client, 5000);
+            janus_io_init(&io, client);
+            janus_server_admin_serve(&io);
+            janus_net_close(client);
+        }
+    }
+    return 0;
+}
 static void janus_server_close_listeners(janus_server_listener_t *listeners, size_t count) {
     size_t index;
 
@@ -308,6 +443,7 @@ static int janus_server_worker_main(void *argument) {
                 (void)janus_net_set_nodelay(client, true);
                 (void)janus_net_set_recv_timeout(client, worker->client_timeout_ms);
                 (void)janus_net_set_send_timeout(client, worker->client_timeout_ms);
+                janus_metrics_record_connection(true);
 
                 janus_io_init(&io, client);
 #if defined(JANUS_TLS)
@@ -321,6 +457,7 @@ static int janus_server_worker_main(void *argument) {
                             JANUS_LOG_WARN(worker->logger, "tls", "handshake failed: %s",
                                            connection_error.message);
                         }
+                        janus_metrics_record_connection(false);
                         janus_net_close(client);
                         continue;
                     }
@@ -335,6 +472,8 @@ static int janus_server_worker_main(void *argument) {
                     JANUS_LOG_WARN(worker->logger, "http", "connection error: %s",
                                    connection_error.message);
                 }
+                janus_metrics_record_io(io.bytes_read, io.bytes_written);
+                janus_metrics_record_connection(false);
                 janus_io_tls_destroy(&io);
                 janus_net_close(client);
 
@@ -348,6 +487,44 @@ static int janus_server_worker_main(void *argument) {
     return 0;
 }
 
+static int janus_server_validate_upstream_tls(const janus_config_t *config, janus_error_t *error) {
+#if defined(JANUS_TLS)
+    (void)config;
+    (void)error;
+    return 0;
+#else
+    size_t server_index;
+
+    for (server_index = 0; server_index < config->http.server_count; server_index++) {
+        const janus_server_config_t *server = &config->http.servers[server_index];
+        size_t route_index;
+
+        for (route_index = 0; route_index < server->route_count; route_index++) {
+            const janus_route_config_t *route = &server->routes[route_index];
+            size_t handler_index;
+
+            for (handler_index = 0; handler_index < route->handler_count; handler_index++) {
+                const janus_handler_config_t *handler = &route->handlers[handler_index];
+                size_t upstream_index;
+
+                if (handler->type != JANUS_HANDLER_REVERSE_PROXY) {
+                    continue;
+                }
+                for (upstream_index = 0; upstream_index < handler->as.reverse_proxy.upstream_count;
+                     upstream_index++) {
+                    if (handler->as.reverse_proxy.upstreams[upstream_index].tls) {
+                        JANUS_ERROR_SET(error, -ENOTSUP,
+                                        "upstream TLS requires a build with TLS=1");
+                        return -ENOTSUP;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+#endif
+}
+
 int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus_error_t *error) {
     size_t total_listeners = 0;
     size_t listener_index = 0;
@@ -358,12 +535,18 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
     size_t worker_count = 0;
     size_t worker_index;
     size_t created_workers = 0;
+    janus_thread_t admin_thread;
+    janus_server_admin_t admin;
+    bool admin_started = false;
     int result = 0;
 
     if (config == NULL || config->pool == NULL || !config->has_http ||
         config->http.server_count == 0) {
         JANUS_ERROR_SET(error, -EINVAL, "configuration has no HTTP servers");
         return -EINVAL;
+    }
+    if (janus_server_validate_upstream_tls(config, error) != 0) {
+        return -ENOTSUP;
     }
 
     for (server_index = 0; server_index < config->http.server_count; server_index++) {
@@ -530,6 +713,32 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
         created_workers++;
     }
 
+    if (created_workers == worker_count && config->admin.enabled) {
+        char *admin_host = NULL;
+        uint16_t admin_port = 0;
+        janus_error_t admin_error;
+
+        janus_error_clear(&admin_error);
+        if (janus_server_parse_listen(config->pool, config->admin.listen, &admin_host, &admin_port,
+                                      &admin_error) == 0 &&
+            janus_net_listen(admin_host, admin_port, 64, &admin.fd, &admin_error) == 0) {
+            (void)janus_net_set_nonblocking(admin.fd, true);
+            admin.logger = logger;
+            atomic_init(&admin.stop, false);
+            if (janus_thread_create(&admin_thread, janus_server_admin_main, &admin) == 0) {
+                admin_started = true;
+            } else {
+                janus_net_close(admin.fd);
+                if (logger != NULL) {
+                    JANUS_LOG_WARN(logger, "admin", "failed to start admin thread");
+                }
+            }
+        } else if (logger != NULL) {
+            JANUS_LOG_WARN(logger, "admin", "failed to start admin listener: %s",
+                           admin_error.message);
+        }
+    }
+
     for (worker_index = 0; worker_index < created_workers; worker_index++) {
         (void)janus_thread_join(&threads[worker_index]);
     }
@@ -547,6 +756,12 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
 
     if (result == 0 && janus_server_reload_requested && !janus_server_stop_requested) {
         result = JANUS_SERVER_RUN_RELOAD;
+    }
+
+    if (admin_started) {
+        atomic_store_explicit(&admin.stop, true, memory_order_release);
+        (void)janus_thread_join(&admin_thread);
+        janus_net_close(admin.fd);
     }
 
     janus_http_proxy_shutdown();

@@ -4,15 +4,6 @@
 #include <stdbool.h>
 #include <string.h>
 
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wlanguage-extension-token"
-#endif
-#include <openssl/ssl.h>
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#endif
-
 #include "janus/platform/net.h"
 #include "janus/platform/thread.h"
 #include "janus/platform/tls.h"
@@ -57,11 +48,12 @@ int test_tls_handshake(void) {
     jt_tls_server_t server;
     janus_thread_t thread;
     janus_error_t error;
-    SSL_CTX *client_context = NULL;
-    SSL *ssl = NULL;
+    janus_tls_client_context_t *client_context = NULL;
+    janus_tls_connection_t *client_connection = NULL;
     uint16_t port = 0;
     char peer[64];
     char buffer[4];
+    size_t length = 0;
     bool thread_started = false;
     int result = 1;
 
@@ -95,25 +87,22 @@ int test_tls_handshake(void) {
     JT_TLS_CHECK(janus_thread_create(&thread, jt_tls_server_main, &server) == 0);
     thread_started = true;
 
-    client_context = SSL_CTX_new(TLS_client_method());
-    JT_TLS_CHECK(client_context != NULL);
-    SSL_CTX_set_verify(client_context, SSL_VERIFY_NONE, NULL);
-    ssl = SSL_new(client_context);
-    JT_TLS_CHECK(ssl != NULL);
-    JT_TLS_CHECK(SSL_set_fd(ssl, (int)client) == 1);
-    JT_TLS_CHECK(SSL_connect(ssl) == 1);
-    JT_TLS_CHECK(SSL_write(ssl, "ping", 4) == 4);
-    JT_TLS_CHECK(SSL_read(ssl, buffer, 4) == 4);
+    JT_TLS_CHECK(janus_tls_client_context_create(false, &client_context, &error) == 0);
+    JT_TLS_CHECK(janus_tls_client_connect(client_context, client, "localhost", &client_connection,
+                                          &error) == 0);
+    JT_TLS_CHECK(janus_tls_write(client_connection, "ping", 4, &length) == 0);
+    JT_TLS_CHECK(length == 4);
+    JT_TLS_CHECK(janus_tls_read(client_connection, buffer, 4, &length) == 0);
+    JT_TLS_CHECK(length == 4);
     JT_TLS_CHECK(memcmp(buffer, "pong", 4) == 0);
     result = 0;
 
 cleanup:
-    if (ssl != NULL) {
-        (void)SSL_shutdown(ssl);
-        SSL_free(ssl);
+    if (client_connection != NULL) {
+        janus_tls_connection_destroy(client_connection);
     }
     if (client_context != NULL) {
-        SSL_CTX_free(client_context);
+        janus_tls_client_context_destroy(client_context);
     }
     if (thread_started) {
         (void)janus_thread_join(&thread);

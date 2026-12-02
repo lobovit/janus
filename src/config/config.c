@@ -34,8 +34,9 @@ static const char *const janus_respond_keys[] = {"handler", "body", "status", "s
 static const char *const janus_reverse_proxy_keys[] = {
     "handler",    "upstreams",          "lb_policy",        "retries",
     "health_uri", "health_interval_ms", "health_timeout_ms"};
-static const char *const janus_upstream_keys[] = {"address", "dial", "weight", "max_fails",
-                                                  "fail_timeout_ms"};
+static const char *const janus_upstream_keys[] = {
+    "address",         "dial", "weight",     "max_fails",
+    "fail_timeout_ms", "tls",  "tls_verify", "tls_server_name"};
 
 static int janus_config_fail(janus_error_t *error, int code, const char *format, ...)
 #if defined(__clang__)
@@ -313,6 +314,10 @@ static int janus_config_parse_upstream(janus_pool_t *pool, const janus_json_valu
     int64_t weight = 1;
     int64_t max_fails = 3;
     int64_t fail_timeout_ms = 10000;
+    bool tls = false;
+    bool tls_verify = true;
+    const char *tls_server_name = NULL;
+    size_t tls_server_name_len = 0;
     janus_http_limits_t limits;
     janus_error_t local;
     bool has_port = false;
@@ -332,6 +337,9 @@ static int janus_config_parse_upstream(janus_pool_t *pool, const janus_json_valu
         const janus_json_value_t *weight_value;
         const janus_json_value_t *max_fails_value;
         const janus_json_value_t *fail_timeout_value;
+        const janus_json_value_t *tls_value;
+        const janus_json_value_t *tls_verify_value;
+        size_t name_index;
 
         if (janus_config_check_keys(value, janus_upstream_keys,
                                     sizeof(janus_upstream_keys) / sizeof(janus_upstream_keys[0]),
@@ -375,6 +383,33 @@ static int janus_config_parse_upstream(janus_pool_t *pool, const janus_json_valu
                                          path);
             }
         }
+
+        tls_value = janus_json_object_get_cstr(value, "tls");
+        if (tls_value != NULL && !janus_json_get_bool(tls_value, &tls)) {
+            return janus_config_fail(error, -EINVAL, "%s: tls must be a boolean", path);
+        }
+        tls_verify_value = janus_json_object_get_cstr(value, "tls_verify");
+        if (tls_verify_value != NULL && !janus_json_get_bool(tls_verify_value, &tls_verify)) {
+            return janus_config_fail(error, -EINVAL, "%s: tls_verify must be a boolean", path);
+        }
+        if (janus_config_get_string(value, "tls_server_name", path, false, &tls_server_name,
+                                    &tls_server_name_len, error) != 0) {
+            return -1;
+        }
+        if (tls_server_name != NULL) {
+            if (tls_server_name_len == 0 || tls_server_name_len > 255) {
+                return janus_config_fail(error, -EINVAL, "%s: tls_server_name length out of range",
+                                         path);
+            }
+            for (name_index = 0; name_index < tls_server_name_len; name_index++) {
+                unsigned char byte = (unsigned char)tls_server_name[name_index];
+
+                if (byte <= 0x20 || byte == 0x7f) {
+                    return janus_config_fail(
+                        error, -EINVAL, "%s: tls_server_name contains invalid characters", path);
+                }
+            }
+        }
     } else {
         return janus_config_fail(error, -EINVAL, "%s: invalid upstream", path);
     }
@@ -406,6 +441,10 @@ static int janus_config_parse_upstream(janus_pool_t *pool, const janus_json_valu
     out->weight = (uint32_t)weight;
     out->max_fails = (uint32_t)max_fails;
     out->fail_timeout_ms = (uint32_t)fail_timeout_ms;
+    out->tls = tls;
+    out->tls_verify = tls_verify;
+    out->tls_server_name = tls_server_name;
+    out->tls_server_name_len = tls_server_name_len;
     return 0;
 }
 
@@ -1009,6 +1048,7 @@ void janus_config_init(janus_config_t *config, janus_pool_t *pool) {
     config->pool = pool;
     config->admin.listen = JANUS_DEFAULT_ADMIN_LISTEN;
     config->admin.listen_len = sizeof(JANUS_DEFAULT_ADMIN_LISTEN) - 1u;
+    config->admin.enabled = false;
     config->logging.level = JANUS_LOG_INFO;
     config->logging.json = false;
     config->workers = 0;
@@ -1093,6 +1133,7 @@ int janus_config_from_json(janus_config_t *config, const janus_json_value_t *roo
             config->admin.listen = listen;
             config->admin.listen_len = listen_len;
         }
+        config->admin.enabled = true;
     }
 
     value = janus_json_object_get_cstr(root, "logging");

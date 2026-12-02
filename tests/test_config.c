@@ -33,7 +33,9 @@ int test_config_valid(void) {
                                "\"path\":[\"/api/*\"],\"method\":[\"GET\",\"POST\"]}],"
                                "\"handle\":[{\"handler\":\"reverse_proxy\","
                                "\"upstreams\":[{\"address\":\"127.0.0.1:9000\",\"weight\":2,"
-                               "\"max_fails\":4,\"fail_timeout_ms\":2500}],"
+                               "\"max_fails\":4,\"fail_timeout_ms\":2500,"
+                               "\"tls\":true,\"tls_verify\":false,"
+                               "\"tls_server_name\":\"example.com\"}],"
                                "\"lb_policy\":\"least_conn\",\"retries\":2,"
                                "\"health_uri\":\"/health\",\"health_interval_ms\":5000,"
                                "\"health_timeout_ms\":1000}]"
@@ -98,6 +100,9 @@ int test_config_valid(void) {
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstreams[0].weight, 2);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstreams[0].max_fails, 4);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstreams[0].fail_timeout_ms, 2500);
+    JT_ASSERT(handler->as.reverse_proxy.upstreams[0].tls);
+    JT_ASSERT(!handler->as.reverse_proxy.upstreams[0].tls_verify);
+    JT_ASSERT_STR_EQ(handler->as.reverse_proxy.upstreams[0].tls_server_name, "example.com");
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.retries, 2);
     JT_ASSERT_STR_EQ(handler->as.reverse_proxy.health_uri, "/health");
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.health_interval_ms, 5000);

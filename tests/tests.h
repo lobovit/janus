@@ -81,6 +81,9 @@ int test_connection_reverse_proxy_keep_alive(void);
 int test_connection_reverse_proxy_pool(void);
 int test_connection_reverse_proxy_retry(void);
 int test_connection_reverse_proxy_health(void);
+int test_metrics_render(void);
+int test_h2_frame_header(void);
+int test_h2_hpack(void);
 
 #if defined(JANUS_TLS)
 int test_tls_handshake(void);

@@ -20,6 +20,10 @@ struct janus_tls_context {
     SSL_CTX *ctx;
 };
 
+struct janus_tls_client_context {
+    SSL_CTX *ctx;
+};
+
 struct janus_tls_connection {
     SSL *ssl;
 };
@@ -155,6 +159,112 @@ int janus_tls_accept(janus_tls_context_t *context, janus_socket_t fd, janus_tls_
     result = SSL_accept(connection->ssl);
     if (result != 1) {
         int code = janus_tls_status_error(connection->ssl, result, error, "TLS handshake failed");
+
+        SSL_free(connection->ssl);
+        free(connection);
+        return code;
+    }
+
+    *out = connection;
+    return 0;
+}
+
+int janus_tls_client_context_create(bool verify, janus_tls_client_context_t **out,
+                                    janus_error_t *error) {
+    janus_tls_client_context_t *context;
+
+    if (out == NULL) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid TLS client context arguments");
+        return -EINVAL;
+    }
+    *out = NULL;
+
+    context = (janus_tls_client_context_t *)calloc(1, sizeof(*context));
+    if (context == NULL) {
+        JANUS_ERROR_SET(error, -ENOMEM, "out of memory creating TLS client context");
+        return -ENOMEM;
+    }
+
+    ERR_clear_error();
+    context->ctx = SSL_CTX_new(TLS_client_method());
+    if (context->ctx == NULL) {
+        janus_tls_set_ssl_error(error, -EIO, "failed to create TLS client context");
+        free(context);
+        return -EIO;
+    }
+    (void)SSL_CTX_set_min_proto_version(context->ctx, TLS1_2_VERSION);
+    SSL_CTX_set_verify(context->ctx, verify ? SSL_VERIFY_PEER : SSL_VERIFY_NONE, NULL);
+    if (verify && SSL_CTX_set_default_verify_paths(context->ctx) != 1) {
+        janus_tls_set_ssl_error(error, -EIO, "failed to load default CA paths");
+        SSL_CTX_free(context->ctx);
+        free(context);
+        return -EIO;
+    }
+
+    *out = context;
+    return 0;
+}
+
+void janus_tls_client_context_destroy(janus_tls_client_context_t *context) {
+    if (context == NULL) {
+        return;
+    }
+    SSL_CTX_free(context->ctx);
+    free(context);
+}
+
+int janus_tls_client_connect(janus_tls_client_context_t *context, janus_socket_t fd,
+                             const char *server_name, janus_tls_connection_t **out,
+                             janus_error_t *error) {
+    janus_tls_connection_t *connection;
+    int result;
+
+    if (context == NULL || context->ctx == NULL || out == NULL || !janus_net_is_valid(fd)) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid TLS client connect arguments");
+        return -EINVAL;
+    }
+    *out = NULL;
+
+    connection = (janus_tls_connection_t *)calloc(1, sizeof(*connection));
+    if (connection == NULL) {
+        JANUS_ERROR_SET(error, -ENOMEM, "out of memory creating TLS client connection");
+        return -ENOMEM;
+    }
+
+    ERR_clear_error();
+    connection->ssl = SSL_new(context->ctx);
+    if (connection->ssl == NULL) {
+        janus_tls_set_ssl_error(error, -EIO, "failed to create TLS client session");
+        free(connection);
+        return -EIO;
+    }
+    (void)SSL_set_mode(connection->ssl, SSL_MODE_AUTO_RETRY);
+    if (SSL_set_fd(connection->ssl, (int)fd) != 1) {
+        janus_tls_set_ssl_error(error, -EIO, "failed to attach TLS client session to socket");
+        SSL_free(connection->ssl);
+        free(connection);
+        return -EIO;
+    }
+    if (server_name != NULL) {
+        if (SSL_set_tlsext_host_name(connection->ssl, server_name) != 1) {
+            janus_tls_set_ssl_error(error, -EIO, "failed to set TLS SNI");
+            SSL_free(connection->ssl);
+            free(connection);
+            return -EIO;
+        }
+        if (SSL_get_verify_mode(connection->ssl) != SSL_VERIFY_NONE &&
+            X509_VERIFY_PARAM_set1_host(SSL_get0_param(connection->ssl), server_name, 0) != 1) {
+            janus_tls_set_ssl_error(error, -EIO, "failed to set TLS hostname verification");
+            SSL_free(connection->ssl);
+            free(connection);
+            return -EIO;
+        }
+    }
+
+    result = SSL_connect(connection->ssl);
+    if (result != 1) {
+        int code =
+            janus_tls_status_error(connection->ssl, result, error, "TLS client handshake failed");
 
         SSL_free(connection->ssl);
         free(connection);

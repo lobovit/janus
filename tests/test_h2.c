@@ -1,0 +1,89 @@
+#include "janus_test.h"
+#include "tests.h"
+
+#include <errno.h>
+#include <string.h>
+
+#include "janus/core/buffer.h"
+#include "janus/http/h2.h"
+
+int test_h2_frame_header(void) {
+    janus_h2_frame_header_t header;
+    janus_h2_frame_header_t parsed;
+    unsigned char bytes[9];
+    unsigned char input[9] = {0, 0, 5, JANUS_H2_FRAME_HEADERS, JANUS_H2_FLAG_END_HEADERS, 0,
+                              0, 0, 1};
+
+    JT_ASSERT(
+        janus_h2_preface_matches((const unsigned char *)JANUS_H2_PREFACE, JANUS_H2_PREFACE_LEN));
+    JT_ASSERT(!janus_h2_preface_matches((const unsigned char *)"PRI * HTTP/1.1", 14));
+
+    JT_ASSERT_EQ_I64(janus_h2_frame_header_parse(input, sizeof(input), 16384, &parsed), 0);
+    JT_ASSERT_EQ_U64(parsed.length, 5);
+    JT_ASSERT_EQ_I64(parsed.type, JANUS_H2_FRAME_HEADERS);
+    JT_ASSERT_EQ_I64(parsed.flags, JANUS_H2_FLAG_END_HEADERS);
+    JT_ASSERT_EQ_U64(parsed.stream_id, 1);
+
+    header.length = 5;
+    header.type = JANUS_H2_FRAME_HEADERS;
+    header.flags = JANUS_H2_FLAG_END_HEADERS;
+    header.stream_id = 1;
+    JT_ASSERT_EQ_I64(janus_h2_frame_header_encode(&header, bytes), 0);
+    JT_ASSERT_MEM_EQ(bytes, input, sizeof(input));
+    JT_ASSERT_EQ_I64(janus_h2_frame_header_parse(input, sizeof(input), 4, &parsed), -E2BIG);
+    return 0;
+}
+
+int test_h2_hpack(void) {
+    static const unsigned char static_indexed[] = {0x82};
+    static const unsigned char literal_path[] = {0x04, 0x02, '/', 'x'};
+    static const unsigned char huffman_value[] = {0x00, 0x80, 0x01, 'a'};
+    janus_h2_header_field_t fields[8];
+    janus_h2_header_field_t custom = {"x-test", 6, "1", 1};
+    janus_buffer_t encoded;
+    size_t count = 0;
+    size_t consumed = 0;
+
+    JT_ASSERT_EQ_I64(janus_h2_hpack_decode(static_indexed, sizeof(static_indexed), fields, 8,
+                                           &count, &consumed, 4096),
+                     0);
+    JT_ASSERT_EQ_U64(count, 1);
+    JT_ASSERT_EQ_U64(fields[0].name_len, 7);
+    JT_ASSERT_MEM_EQ(fields[0].name, ":method", 7);
+    JT_ASSERT_EQ_U64(fields[0].value_len, 3);
+    JT_ASSERT_MEM_EQ(fields[0].value, "GET", 3);
+
+    JT_ASSERT_EQ_I64(janus_h2_hpack_decode(literal_path, sizeof(literal_path), fields, 8, &count,
+                                           &consumed, 4096),
+                     0);
+    JT_ASSERT_EQ_U64(count, 1);
+    JT_ASSERT_EQ_U64(fields[0].name_len, 5);
+    JT_ASSERT_MEM_EQ(fields[0].name, ":path", 5);
+    JT_ASSERT_EQ_U64(fields[0].value_len, 2);
+    JT_ASSERT_MEM_EQ(fields[0].value, "/x", 2);
+
+    JT_ASSERT_EQ_I64(janus_h2_hpack_decode(huffman_value, sizeof(huffman_value), fields, 8, &count,
+                                           &consumed, 4096),
+                     -ENOTSUP);
+
+    JT_ASSERT_EQ_I64(janus_buffer_init(&encoded, 64), 0);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_encode(&fields[0], 0, &encoded), 0);
+    fields[0] = (janus_h2_header_field_t){":method", 7, "GET", 3};
+    JT_ASSERT_EQ_I64(janus_h2_hpack_encode(fields, 1, &encoded), 0);
+    JT_ASSERT_EQ_U64(janus_buffer_length(&encoded), 1);
+    JT_ASSERT_EQ_I64(janus_buffer_const_data(&encoded)[0], 0x82);
+
+    janus_buffer_clear(&encoded);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_encode(&custom, 1, &encoded), 0);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_decode(janus_buffer_const_data(&encoded),
+                                           janus_buffer_length(&encoded), fields, 8, &count,
+                                           &consumed, 4096),
+                     0);
+    JT_ASSERT_EQ_U64(count, 1);
+    JT_ASSERT_EQ_U64(fields[0].name_len, 6);
+    JT_ASSERT_MEM_EQ(fields[0].name, "x-test", 6);
+    JT_ASSERT_EQ_U64(fields[0].value_len, 1);
+    JT_ASSERT_MEM_EQ(fields[0].value, "1", 1);
+    janus_buffer_free(&encoded);
+    return 0;
+}

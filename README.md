@@ -36,7 +36,9 @@ handler, and the proxy streams upstream responses instead of buffering them.
 | Safe framing | Strips hop-by-hop headers in both directions, including headers named by `Connection`. |
 | Load balancing | Supports round-robin, weighted, random and client-IP hash selection, with upstream failover. |
 | Upstream pooling | Reuses idle upstream connections and discards stale sockets before a request. |
+| Upstream TLS | HTTPS backends with SNI, hostname verification and pooled TLS sessions. |
 | Health checks | Passive failure ejection plus optional active HTTP probes, with idempotent retries. |
+| Metrics | Prometheus-style counters on the admin listener (`/metrics`) plus `/healthz`. |
 | Two config styles | Accepts a Caddyfile-like syntax or canonical JSON with fail-closed validation. |
 | Cross-platform | Runs on Windows and POSIX with Clang or GCC, using shared listeners and a worker-thread runtime. |
 | Explicit errors | Uses negative errno values, and every limit and timeout is declared. |
@@ -186,6 +188,13 @@ the same internal model.
 
 `limits`, `timeouts` and `proxy` tune parser bounds, socket/pool deadlines and
 listener/pool sizing. Every value shown above is also the built-in default.
+Upstreams accept `"tls": true` for HTTPS, `"tls_verify": false` for synthetic
+certificates, and `"tls_server_name"` when the certificate name differs from
+the dialed host. In the Caddyfile, use `https://host:port` to enable upstream
+TLS with verification. When an `admin` block is configured, `GET /metrics`
+and `GET /healthz` are served on that listener; without `admin`, the admin
+listener is disabled.
+
 `max_fails` and `fail_timeout_ms` tune passive health per upstream. `retries`
 allows retrying idempotent requests when an upstream fails before the client
 response starts. `health_uri` enables active HTTP probes; `health_interval_ms`
@@ -270,10 +279,11 @@ Implemented:
   and load-balancing selection
 - Optional TLS 1.2+ client termination with OpenSSL (`make TLS=1`)
 - POSIX `SIGHUP` config reload; invalid reloads keep the running config
+- HTTPS upstreams with SNI/verification and pooled TLS connections
+- Admin `/metrics` and `/healthz` endpoints
 
 Planned next:
 
-- Upstream TLS and observability/metrics
 - HTTP/2, then HTTP/3/QUIC
 - mTLS, SNI multi-certificate and automatic certificate management
 - xDS-style discovery and async event-driven handling

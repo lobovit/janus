@@ -9,6 +9,7 @@
 #include "janus/http/proxy.h"
 #include "janus/http/response.h"
 #include "janus/http/status.h"
+#include "janus/server/metrics.h"
 
 enum janus_http_conn_read_result {
     JANUS_HTTP_CONN_READ_DATA = 0,
@@ -350,6 +351,7 @@ static int janus_http_conn_handle_request(janus_http_connection_t *connection,
 
                     if (proxy_result != 0) {
                         keep_alive = false;
+                        janus_metrics_record_upstream_error();
                         if (proxy_started) {
                             status = 502;
                             if (connection->logger != NULL) {
@@ -397,6 +399,7 @@ static int janus_http_conn_handle_request(janus_http_connection_t *connection,
                 request->target != NULL ? request->target : "", status);
         }
 
+        janus_metrics_record_request(status);
         return keep_alive ? 1 : 0;
     }
 }
