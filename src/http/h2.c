@@ -1,7 +1,10 @@
 #include "janus/http/h2.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
+
+#include "h2_huffman_table.h"
 
 typedef struct janus_h2_static_entry {
     const char *name;
@@ -77,6 +80,178 @@ enum {
     JANUS_H2_STATIC_COUNT = sizeof(janus_h2_static_table) / sizeof(janus_h2_static_table[0]) - 1u,
 };
 
+enum {
+    JANUS_H2_HPACK_MAX_DYNAMIC = 64,
+    JANUS_H2_HUFFMAN_SCRATCH = 65536,
+};
+
+typedef struct janus_h2_hpack_dynamic_entry {
+    char *name;
+    size_t name_len;
+    char *value;
+    size_t value_len;
+} janus_h2_hpack_dynamic_entry_t;
+
+struct janus_h2_hpack_context {
+    size_t max_size;
+    size_t size;
+    size_t count;
+    janus_h2_hpack_dynamic_entry_t entries[JANUS_H2_HPACK_MAX_DYNAMIC];
+};
+
+static _Thread_local unsigned char janus_h2_huffman_scratch[JANUS_H2_HUFFMAN_SCRATCH];
+static _Thread_local unsigned char janus_h2_field_scratch[JANUS_H2_HUFFMAN_SCRATCH];
+static _Thread_local size_t janus_h2_field_used;
+
+static void janus_h2_hpack_dynamic_clear(janus_h2_hpack_context_t *context) {
+    size_t index;
+
+    for (index = 0; index < context->count; index++) {
+        free(context->entries[index].name);
+        free(context->entries[index].value);
+    }
+    context->count = 0;
+    context->size = 0;
+}
+
+static void janus_h2_hpack_dynamic_evict_one(janus_h2_hpack_context_t *context) {
+    if (context->count == 0) {
+        return;
+    }
+    free(context->entries[context->count - 1u].name);
+    free(context->entries[context->count - 1u].value);
+    context->size -= context->entries[context->count - 1u].name_len +
+                     context->entries[context->count - 1u].value_len + 32u;
+    context->count--;
+}
+
+static int janus_h2_hpack_dynamic_add(janus_h2_hpack_context_t *context, const char *name,
+                                      size_t name_len, const char *value, size_t value_len) {
+    janus_h2_hpack_dynamic_entry_t entry;
+    size_t entry_size;
+    size_t index;
+
+    if (name_len > SIZE_MAX - value_len - 32u) {
+        return -E2BIG;
+    }
+    entry_size = name_len + value_len + 32u;
+    while (context->count > 0 && context->size + entry_size > context->max_size) {
+        janus_h2_hpack_dynamic_evict_one(context);
+    }
+    if (entry_size > context->max_size || context->count >= JANUS_H2_HPACK_MAX_DYNAMIC) {
+        return 0;
+    }
+
+    entry.name = (char *)malloc(name_len + 1u);
+    entry.value = (char *)malloc(value_len + 1u);
+    if (entry.name == NULL || entry.value == NULL) {
+        free(entry.name);
+        free(entry.value);
+        return -ENOMEM;
+    }
+    memcpy(entry.name, name, name_len);
+    entry.name[name_len] = '\0';
+    memcpy(entry.value, value, value_len);
+    entry.value[value_len] = '\0';
+    entry.name_len = name_len;
+    entry.value_len = value_len;
+
+    for (index = context->count; index > 0; index--) {
+        context->entries[index] = context->entries[index - 1u];
+    }
+    context->entries[0] = entry;
+    context->count++;
+    context->size += entry_size;
+    return 0;
+}
+
+static const janus_h2_hpack_dynamic_entry_t *
+janus_h2_hpack_dynamic_get(const janus_h2_hpack_context_t *context, uint64_t index) {
+    if (index < 62u) {
+        return NULL;
+    }
+    index -= 62u;
+    if (index >= context->count) {
+        return NULL;
+    }
+    return &context->entries[index];
+}
+
+static void janus_h2_hpack_dynamic_resize(janus_h2_hpack_context_t *context, size_t max_size) {
+    context->max_size = max_size;
+    while (context->count > 0 && context->size > context->max_size) {
+        janus_h2_hpack_dynamic_evict_one(context);
+    }
+}
+
+int janus_h2_hpack_context_init(janus_h2_hpack_context_t **out, size_t max_size) {
+    janus_h2_hpack_context_t *context;
+
+    if (out == NULL) {
+        return -EINVAL;
+    }
+    *out = NULL;
+    context = (janus_h2_hpack_context_t *)calloc(1, sizeof(*context));
+    if (context == NULL) {
+        return -ENOMEM;
+    }
+    context->max_size = max_size != 0 ? max_size : 4096u;
+    *out = context;
+    return 0;
+}
+
+void janus_h2_hpack_context_destroy(janus_h2_hpack_context_t *context) {
+    if (context == NULL) {
+        return;
+    }
+    janus_h2_hpack_dynamic_clear(context);
+    free(context);
+}
+
+static int janus_h2_huffman_decode(const unsigned char *data, size_t length, const char **out,
+                                   size_t *out_len) {
+    uint32_t code = 0;
+    unsigned bits = 0;
+    size_t input_index;
+    size_t output_index = 0;
+
+    for (input_index = 0; input_index < length; input_index++) {
+        int bit;
+
+        for (bit = 7; bit >= 0; bit--) {
+            unsigned symbol;
+            bool found = false;
+
+            code = (code << 1u) | ((data[input_index] >> bit) & 1u);
+            bits++;
+            for (symbol = 0; symbol < 257u; symbol++) {
+                if (janus_h2_huffman_lengths[symbol] == bits &&
+                    janus_h2_huffman_codes[symbol] == code) {
+                    if (symbol == 256u) {
+                        return -EINVAL;
+                    }
+                    if (output_index >= JANUS_H2_HUFFMAN_SCRATCH) {
+                        return -E2BIG;
+                    }
+                    janus_h2_huffman_scratch[output_index++] = (unsigned char)symbol;
+                    code = 0;
+                    bits = 0;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found && bits > 30u) {
+                return -EINVAL;
+            }
+        }
+    }
+    if (bits > 7u || code != ((1u << bits) - 1u)) {
+        return -EINVAL;
+    }
+    *out = (const char *)janus_h2_huffman_scratch;
+    *out_len = output_index;
+    return 0;
+}
 static const janus_h2_static_entry_t *janus_h2_static_entry(uint64_t index) {
     if (index == 0 || index > JANUS_H2_STATIC_COUNT) {
         return NULL;
@@ -177,100 +352,132 @@ static int janus_h2_hpack_decode_string(const unsigned char *data, size_t length
     if (result != 0) {
         return result;
     }
-    if (huffman) {
-        return -ENOTSUP;
-    }
     if (string_len > length - *position) {
         return -EINVAL;
+    }
+    if (huffman) {
+        int huffman_result =
+            janus_h2_huffman_decode(data + *position, (size_t)string_len, out, out_len);
+
+        if (huffman_result != 0) {
+            return huffman_result;
+        }
+        *position += (size_t)string_len;
+        return 0;
     }
     *out = (const char *)data + *position;
     *out_len = (size_t)string_len;
     *position += (size_t)string_len;
     return 0;
 }
-
 static int janus_h2_hpack_append(janus_h2_header_field_t *fields, size_t capacity, size_t *count,
                                  size_t *total, size_t max_header_list, const char *name,
                                  size_t name_len, const char *value, size_t value_len) {
     size_t entry_size = name_len + value_len + 32u;
+    char *name_copy;
+    char *value_copy;
 
-    if (*count >= capacity || *total > max_header_list || entry_size > max_header_list - *total) {
+    if (*count >= capacity || *total > max_header_list || entry_size > max_header_list - *total ||
+        name_len > sizeof(janus_h2_field_scratch) - janus_h2_field_used ||
+        value_len > sizeof(janus_h2_field_scratch) - janus_h2_field_used - name_len) {
         return -E2BIG;
     }
-    fields[*count].name = name;
+    name_copy = (char *)janus_h2_field_scratch + janus_h2_field_used;
+    memcpy(name_copy, name, name_len);
+    janus_h2_field_used += name_len;
+    value_copy = (char *)janus_h2_field_scratch + janus_h2_field_used;
+    memcpy(value_copy, value, value_len);
+    janus_h2_field_used += value_len;
+
+    fields[*count].name = name_copy;
     fields[*count].name_len = name_len;
-    fields[*count].value = value;
+    fields[*count].value = value_copy;
     fields[*count].value_len = value_len;
     *count += 1u;
     *total += entry_size;
     return 0;
 }
 
-int janus_h2_hpack_decode(const unsigned char *data, size_t length, janus_h2_header_field_t *fields,
-                          size_t capacity, size_t *count, size_t *consumed,
-                          size_t max_header_list) {
+int janus_h2_hpack_decode_context(janus_h2_hpack_context_t *context, const unsigned char *data,
+                                  size_t length, janus_h2_header_field_t *fields, size_t capacity,
+                                  size_t *count, size_t *consumed, size_t max_header_list) {
     size_t position = 0;
     size_t total = 0;
     int result = 0;
 
-    if (data == NULL || fields == NULL || count == NULL || consumed == NULL ||
+    if (context == NULL || data == NULL || fields == NULL || count == NULL || consumed == NULL ||
         max_header_list == 0) {
         return -EINVAL;
     }
     *count = 0;
+    janus_h2_field_used = 0;
 
     while (position < length) {
         uint8_t first = data[position];
         uint64_t index;
-        const janus_h2_static_entry_t *entry;
-        const char *name;
-        size_t name_len;
-        const char *value;
-        size_t value_len;
+        const janus_h2_static_entry_t *entry = NULL;
+        const janus_h2_hpack_dynamic_entry_t *dynamic_entry = NULL;
+        const char *name = NULL;
+        size_t name_len = 0;
+        const char *value = NULL;
+        size_t value_len = 0;
+        bool incremental = false;
 
         if ((first & 0x80u) != 0) {
             result = janus_h2_hpack_decode_int(data, length, &position, 7, &index);
+        } else if ((first & 0xc0u) == 0x40u) {
+            incremental = true;
+            result = janus_h2_hpack_decode_int(data, length, &position, 6, &index);
+        } else if ((first & 0xf0u) == 0x00u || (first & 0xf0u) == 0x10u) {
+            result = janus_h2_hpack_decode_int(data, length, &position, 4, &index);
+        } else if ((first & 0xe0u) == 0x20u) {
+            uint64_t max_size;
+
+            result = janus_h2_hpack_decode_int(data, length, &position, 5, &max_size);
             if (result != 0) {
                 break;
             }
+            janus_h2_hpack_dynamic_resize(context, (size_t)max_size);
+            continue;
+        } else {
+            result = -ENOTSUP;
+            break;
+        }
+        if (result != 0) {
+            break;
+        }
+
+        if ((first & 0x80u) != 0 || index != 0) {
             entry = janus_h2_static_entry(index);
             if (entry == NULL) {
-                result = -ENOTSUP;
-                break;
+                dynamic_entry = janus_h2_hpack_dynamic_get(context, index);
+                if (dynamic_entry == NULL) {
+                    result = -EINVAL;
+                    break;
+                }
+                name = dynamic_entry->name;
+                name_len = dynamic_entry->name_len;
+                value = dynamic_entry->value;
+                value_len = dynamic_entry->value_len;
+            } else {
+                name = entry->name;
+                name_len = strlen(entry->name);
+                value = entry->value;
+                value_len = strlen(entry->value);
             }
-            name = entry->name;
-            name_len = strlen(entry->name);
-            value = entry->value;
-            value_len = strlen(entry->value);
-        } else if ((first & 0xc0u) == 0x40u || (first & 0xf0u) == 0x00u ||
-                   (first & 0xf0u) == 0x10u) {
-            unsigned prefix_bits = (first & 0xc0u) == 0x40u ? 6u : 4u;
+        }
 
-            result = janus_h2_hpack_decode_int(data, length, &position, prefix_bits, &index);
-            if (result != 0) {
-                break;
-            }
+        if ((first & 0x80u) == 0) {
             if (index == 0) {
                 result = janus_h2_hpack_decode_string(data, length, &position, &name, &name_len);
                 if (result != 0) {
                     break;
                 }
-            } else {
-                entry = janus_h2_static_entry(index);
-                if (entry == NULL) {
-                    result = -ENOTSUP;
-                    break;
-                }
-                name = entry->name;
-                name_len = strlen(entry->name);
             }
             result = janus_h2_hpack_decode_string(data, length, &position, &value, &value_len);
             if (result != 0) {
                 break;
             }
-        } else {
-            result = -ENOTSUP;
-            break;
         }
 
         result = janus_h2_hpack_append(fields, capacity, count, &total, max_header_list, name,
@@ -278,9 +485,31 @@ int janus_h2_hpack_decode(const unsigned char *data, size_t length, janus_h2_hea
         if (result != 0) {
             break;
         }
+        if (incremental) {
+            result = janus_h2_hpack_dynamic_add(
+                context, fields[*count - 1u].name, fields[*count - 1u].name_len,
+                fields[*count - 1u].value, fields[*count - 1u].value_len);
+            if (result != 0) {
+                break;
+            }
+        }
     }
 
     *consumed = position;
+    return result;
+}
+
+int janus_h2_hpack_decode(const unsigned char *data, size_t length, janus_h2_header_field_t *fields,
+                          size_t capacity, size_t *count, size_t *consumed,
+                          size_t max_header_list) {
+    janus_h2_hpack_context_t *context = NULL;
+    int result = janus_h2_hpack_context_init(&context, max_header_list);
+    if (result != 0) {
+        return result;
+    }
+    result = janus_h2_hpack_decode_context(context, data, length, fields, capacity, count, consumed,
+                                           max_header_list);
+    janus_h2_hpack_context_destroy(context);
     return result;
 }
 
@@ -342,6 +571,13 @@ static uint64_t janus_h2_hpack_find_name(const char *name, size_t name_len) {
         }
     }
     return 0;
+}
+
+int janus_h2_hpack_encode_context(janus_h2_hpack_context_t *context,
+                                  const janus_h2_header_field_t *fields, size_t count,
+                                  janus_buffer_t *output) {
+    (void)context;
+    return janus_h2_hpack_encode(fields, count, output);
 }
 
 int janus_h2_hpack_encode(const janus_h2_header_field_t *fields, size_t count,

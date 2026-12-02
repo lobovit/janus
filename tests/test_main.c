@@ -72,6 +72,7 @@ int main(void) {
         {"metrics: render", test_metrics_render},
         {"h2: frame header", test_h2_frame_header},
         {"h2: hpack static and literal", test_h2_hpack},
+        {"h2: hpack dynamic table", test_h2_hpack_dynamic},
 #if defined(JANUS_TLS)
         {"tls: handshake and echo", test_tls_handshake},
 #endif

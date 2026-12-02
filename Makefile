@@ -144,11 +144,12 @@ endif
 
 FUZZ_HTTP1_SRC := tests/fuzz/fuzz_http_parser.c
 FUZZ_JSON_SRC := tests/fuzz/fuzz_json.c
+FUZZ_HPACK_SRC := tests/fuzz/fuzz_hpack.c
 
 HEADERS := $(wildcard include/janus/*.h include/janus/core/*.h include/janus/http/*.h \
              include/janus/config/*.h include/janus/platform/*.h tests/*.h)
-ALL_CODE := $(LIB_SRC) $(APP_SRC) $(TEST_SRC) $(FUZZ_HTTP1_SRC) $(FUZZ_JSON_SRC) $(TLS_SRC) \
-            $(TLS_TEST_SRC) $(HEADERS)
+ALL_CODE := $(LIB_SRC) $(APP_SRC) $(TEST_SRC) $(FUZZ_HTTP1_SRC) $(FUZZ_JSON_SRC) $(FUZZ_HPACK_SRC) \
+            $(TLS_SRC) $(TLS_TEST_SRC) $(HEADERS)
 
 LIB_OBJ  := $(patsubst %.c,$(BUILD_DIR)/obj/%.o,$(LIB_SRC))
 APP_OBJ  := $(patsubst %.c,$(BUILD_DIR)/obj/%.o,$(APP_SRC))
@@ -210,7 +211,7 @@ endif
 
 LDLIBS += $(PLATFORM_LIBS) $(TLS_LIBS)
 
-.PHONY: all debug release asan ubsan tsan coverage test check fuzz-http1 fuzz-json fuzz-smoke \
+.PHONY: all debug release asan ubsan tsan coverage test check fuzz-http1 fuzz-json fuzz-hpack fuzz-smoke \
         format format-check lint analyze clean distclean help install uninstall version examples
 
 all: $(BIN)
@@ -280,9 +281,21 @@ else
 	./build/fuzz/janus_fuzz_json build/fuzz/corpus/json -max_total_time=$(FUZZ_TIME)
 endif
 
+fuzz-hpack:
+ifeq ($(OS),Windows_NT)
+	@echo "[skip] libFuzzer is not supported by the current Windows target."
+else
+	@$(call MKDIR_P,build/fuzz/corpus/hpack)
+	@cp -f tests/fuzz/corpus/hpack/* build/fuzz/corpus/hpack/
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=fuzzer,address $(LIB_SRC) $(FUZZ_HPACK_SRC) \
+		-o build/fuzz/janus_fuzz_hpack $(LDLIBS)
+	./build/fuzz/janus_fuzz_hpack build/fuzz/corpus/hpack -max_total_time=$(FUZZ_TIME)
+endif
+
 fuzz-smoke:
 	@$(MAKE) --no-print-directory fuzz-http1 FUZZ_TIME=20
 	@$(MAKE) --no-print-directory fuzz-json FUZZ_TIME=20
+	@$(MAKE) --no-print-directory fuzz-hpack FUZZ_TIME=20
 
 PREFIX     ?= /usr/local
 BINDIR     ?= $(PREFIX)/bin
@@ -322,7 +335,8 @@ help:
 	@echo "  analyze        run the Clang static analyzer"
 	@echo "  fuzz-http1     run the HTTP parser libFuzzer harness (POSIX)"
 	@echo "  fuzz-json      run the JSON parser libFuzzer harness (POSIX)"
-	@echo "  fuzz-smoke     run both fuzz harnesses for 20s each"
+	@echo "  fuzz-hpack     run the HTTP/2 HPACK libFuzzer harness (POSIX)"
+	@echo "  fuzz-smoke     run the fuzz harnesses for 20s each"
 	@echo "  install        install $(BIN) into $(BINDIR)"
 	@echo "  clean          remove build/"
 	@echo "  version        print the embedded version"

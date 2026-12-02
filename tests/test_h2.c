@@ -37,7 +37,9 @@ int test_h2_frame_header(void) {
 int test_h2_hpack(void) {
     static const unsigned char static_indexed[] = {0x82};
     static const unsigned char literal_path[] = {0x04, 0x02, '/', 'x'};
-    static const unsigned char huffman_value[] = {0x00, 0x80, 0x01, 'a'};
+    static const unsigned char huffman_header[] = {
+        0x00, 0x03, 'x', '-', 'h', 0x89, 0x25, 0xa8, 0x49, 0xe9, 0x5a, 0x72, 0x8e, 0x42, 0xd9,
+    };
     janus_h2_header_field_t fields[8];
     janus_h2_header_field_t custom = {"x-test", 6, "1", 1};
     janus_buffer_t encoded;
@@ -62,9 +64,11 @@ int test_h2_hpack(void) {
     JT_ASSERT_EQ_U64(fields[0].value_len, 2);
     JT_ASSERT_MEM_EQ(fields[0].value, "/x", 2);
 
-    JT_ASSERT_EQ_I64(janus_h2_hpack_decode(huffman_value, sizeof(huffman_value), fields, 8, &count,
-                                           &consumed, 4096),
-                     -ENOTSUP);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_decode(huffman_header, sizeof(huffman_header), fields, 8,
+                                           &count, &consumed, 4096),
+                     0);
+    JT_ASSERT_EQ_U64(fields[0].value_len, 13);
+    JT_ASSERT_MEM_EQ(fields[0].value, "custom-header", 13);
 
     JT_ASSERT_EQ_I64(janus_buffer_init(&encoded, 64), 0);
     JT_ASSERT_EQ_I64(janus_h2_hpack_encode(&fields[0], 0, &encoded), 0);
@@ -85,5 +89,31 @@ int test_h2_hpack(void) {
     JT_ASSERT_EQ_U64(fields[0].value_len, 1);
     JT_ASSERT_MEM_EQ(fields[0].value, "1", 1);
     janus_buffer_free(&encoded);
+    return 0;
+}
+
+int test_h2_hpack_dynamic(void) {
+    static const unsigned char add_field[] = {0x40, 0x06, 'x', '-', 't', 'e', 's', 't', 0x01, '1'};
+    static const unsigned char dynamic_index[] = {0xbe};
+    janus_h2_hpack_context_t *context = NULL;
+    janus_h2_header_field_t fields[4];
+    size_t count = 0;
+    size_t consumed = 0;
+
+    JT_ASSERT_EQ_I64(janus_h2_hpack_context_init(&context, 4096), 0);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_decode_context(context, add_field, sizeof(add_field), fields, 4,
+                                                   &count, &consumed, 4096),
+                     0);
+    JT_ASSERT_EQ_U64(count, 1);
+    JT_ASSERT_MEM_EQ(fields[0].name, "x-test", 6);
+    JT_ASSERT_MEM_EQ(fields[0].value, "1", 1);
+
+    JT_ASSERT_EQ_I64(janus_h2_hpack_decode_context(context, dynamic_index, sizeof(dynamic_index),
+                                                   fields, 4, &count, &consumed, 4096),
+                     0);
+    JT_ASSERT_EQ_U64(count, 1);
+    JT_ASSERT_MEM_EQ(fields[0].name, "x-test", 6);
+    JT_ASSERT_MEM_EQ(fields[0].value, "1", 1);
+    janus_h2_hpack_context_destroy(context);
     return 0;
 }

@@ -34,7 +34,8 @@ pre-1.0 convention that breaking changes bump the minor version.
   pooled TLS sessions.
 - Admin `/metrics` and `/healthz` endpoints with request, connection, byte and
   upstream-error counters.
-- HTTP/2 foundation: frame-header codec and HPACK static/literal encoding and
-  decoding (no Huffman, multiplexing or connection wiring yet).
+- HTTP/2 foundation: frame-header codec, HPACK static/dynamic table and
+  Huffman decoding, plus an HPACK fuzz target. No ALPN, h2c, multiplexing or
+  connection wiring yet.
 - Linux and Windows CI, ASan/UBSan coverage, clang-tidy/static analysis and
   libFuzzer smoke targets.
