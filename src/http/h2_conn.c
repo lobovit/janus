@@ -193,8 +193,8 @@ static int janus_h2_connection_handle_headers(janus_h2_connection_t *connection,
         connection->last_stream_id = header->stream_id;
         stream = &connection->streams[connection->stream_count - 1u];
     } else if (stream->state == JANUS_H2_STREAM_HALF_CLOSED_REMOTE) {
-        JANUS_ERROR_SET(error, -EINVAL, "HTTP/2 HEADERS after END_STREAM");
-        return -EINVAL;
+        return janus_h2_connection_send_rst(output, header->stream_id, JANUS_H2_ERROR_STREAM_CLOSED,
+                                            error);
     }
 
     if ((header->flags & JANUS_H2_FLAG_END_HEADERS) == 0) {

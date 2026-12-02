@@ -47,9 +47,12 @@ pre-1.0 convention that breaking changes bump the minor version.
   wiring, request dispatch to router/respond and reverse_proxy over H2 with
   buffered request bodies, queued outbound flow control, fragmented h2c preface
   detection, request/response trailer forwarding, interim 1xx handling, early
-  Content-Length overrun rejection and native upstream HTTP/2 over TLS ALPN and
-  h2c with SETTINGS/window flow control,
+  Content-Length overrun rejection, RST_STREAM(STREAM_CLOSED) for HEADERS after
+  END_STREAM, and native upstream HTTP/2 over TLS ALPN and h2c with
+  SETTINGS/window flow control,
   including streamed request bodies across flow-control windows, plus TLS ALPN
   negotiation and an HPACK fuzz target. Full multiplexing is not implemented yet.
+- Initial black-box Python integration suite for HTTP/1.1, reverse proxy, admin
+  and optional h2c, run separately via `make integration`.
 - Linux and Windows CI, ASan/UBSan coverage, clang-tidy/static analysis and
   libFuzzer smoke targets.

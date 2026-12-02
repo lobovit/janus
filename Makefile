@@ -42,6 +42,7 @@ CLANG_TIDY   ?= clang-tidy
 PROFILE   ?= debug
 FUZZ_TIME ?= 60
 TLS       ?= 0
+PYTHON    ?= python
 
 TLS_SRC := src/platform/tls.c
 TLS_TEST_SRC := tests/test_tls.c
@@ -223,7 +224,7 @@ endif
 
 LDLIBS += $(PLATFORM_LIBS) $(TLS_LIBS)
 
-.PHONY: all debug release asan ubsan tsan coverage test check fuzz-http1 fuzz-json fuzz-hpack fuzz-smoke \
+.PHONY: all debug release asan ubsan tsan coverage test check integration fuzz-http1 fuzz-json fuzz-hpack fuzz-smoke \
         format format-check lint analyze clean distclean help install uninstall version examples
 
 all: $(BIN)
@@ -258,6 +259,9 @@ test: $(TEST_BIN)
 	@$(ASAN_PATH_SET)$(call to_win,$(TEST_BIN))
 
 check: format-check test asan
+
+integration: $(BIN)
+	@$(PYTHON) -m unittest discover -s tests/integration -p "test_*.py" -v
 
 format:
 	$(CLANG_FORMAT) -i $(ALL_CODE)
@@ -336,6 +340,7 @@ help:
 	@echo "  debug          build with -O0 -g3"
 	@echo "  release        build with -O2 and hardening"
 	@echo "  test           build and run unit tests"
+	@echo "  integration    run the black-box Python integration suite"
 	@echo "  asan           run tests with AddressSanitizer"
 	@echo "  ubsan          run tests with UndefinedBehaviorSanitizer (POSIX)"
 	@echo "  tsan           run tests with ThreadSanitizer (POSIX)"

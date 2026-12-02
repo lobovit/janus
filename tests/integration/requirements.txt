@@ -1,0 +1,5 @@
+# Optional dependencies for the HTTP/2 and HTTP/3 integration suites.
+# The HTTP/1.1, proxy and admin tests use only the Python standard library.
+pytest>=8
+h2>=4
+aioquic>=1.2

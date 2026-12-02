@@ -94,6 +94,7 @@ int test_h2_error_frames(void);
 int test_h2_connection_settings(void);
 int test_h2_connection_errors(void);
 int test_h2_connection_dispatch(void);
+int test_h2_connection_headers_after_end_stream(void);
 int test_h2_connection_goaway_on_error(void);
 int test_h2_connection_stream_continuation(void);
 int test_h2_connection_refused_stream_limit(void);

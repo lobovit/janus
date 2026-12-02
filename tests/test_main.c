@@ -82,6 +82,7 @@ int main(void) {
         {"h2: connection settings", test_h2_connection_settings},
         {"h2: connection errors", test_h2_connection_errors},
         {"h2: stream frame dispatch", test_h2_connection_dispatch},
+        {"h2: headers after end stream", test_h2_connection_headers_after_end_stream},
         {"h2: connection GOAWAY on error", test_h2_connection_goaway_on_error},
         {"h2: stream continuation", test_h2_connection_stream_continuation},
         {"h2: refused stream limit", test_h2_connection_refused_stream_limit},
