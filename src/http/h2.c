@@ -81,7 +81,6 @@ enum {
 };
 
 enum {
-    JANUS_H2_HPACK_MAX_DYNAMIC = 64,
     JANUS_H2_HUFFMAN_SCRATCH = 65536,
 };
 
@@ -96,10 +95,12 @@ struct janus_h2_hpack_context {
     size_t max_size;
     size_t size;
     size_t count;
-    janus_h2_hpack_dynamic_entry_t entries[JANUS_H2_HPACK_MAX_DYNAMIC];
+    size_t capacity;
+    janus_h2_hpack_dynamic_entry_t *entries;
 };
 
 static _Thread_local unsigned char janus_h2_huffman_scratch[JANUS_H2_HUFFMAN_SCRATCH];
+static _Thread_local size_t janus_h2_huffman_used;
 static _Thread_local unsigned char janus_h2_field_scratch[JANUS_H2_HUFFMAN_SCRATCH];
 static _Thread_local size_t janus_h2_field_used;
 
@@ -138,8 +139,19 @@ static int janus_h2_hpack_dynamic_add(janus_h2_hpack_context_t *context, const c
     while (context->count > 0 && context->size + entry_size > context->max_size) {
         janus_h2_hpack_dynamic_evict_one(context);
     }
-    if (entry_size > context->max_size || context->count >= JANUS_H2_HPACK_MAX_DYNAMIC) {
+    if (entry_size > context->max_size) {
         return 0;
+    }
+    if (context->count >= context->capacity) {
+        size_t next_capacity = context->capacity != 0 ? context->capacity * 2u : 16u;
+        janus_h2_hpack_dynamic_entry_t *next = (janus_h2_hpack_dynamic_entry_t *)realloc(
+            context->entries, next_capacity * sizeof(*next));
+
+        if (next == NULL) {
+            return -ENOMEM;
+        }
+        context->entries = next;
+        context->capacity = next_capacity;
     }
 
     entry.name = (char *)malloc(name_len + 1u);
@@ -205,6 +217,7 @@ void janus_h2_hpack_context_destroy(janus_h2_hpack_context_t *context) {
         return;
     }
     janus_h2_hpack_dynamic_clear(context);
+    free(context->entries);
     free(context);
 }
 
@@ -213,7 +226,8 @@ static int janus_h2_huffman_decode(const unsigned char *data, size_t length, con
     uint32_t code = 0;
     unsigned bits = 0;
     size_t input_index;
-    size_t output_index = 0;
+    size_t output_start = janus_h2_huffman_used;
+    size_t output_index = output_start;
 
     for (input_index = 0; input_index < length; input_index++) {
         int bit;
@@ -248,8 +262,9 @@ static int janus_h2_huffman_decode(const unsigned char *data, size_t length, con
     if (bits > 7u || code != ((1u << bits) - 1u)) {
         return -EINVAL;
     }
-    *out = (const char *)janus_h2_huffman_scratch;
-    *out_len = output_index;
+    *out = (const char *)janus_h2_huffman_scratch + output_start;
+    *out_len = output_index - output_start;
+    janus_h2_huffman_used = output_index;
     return 0;
 }
 static const janus_h2_static_entry_t *janus_h2_static_entry(uint64_t index) {
@@ -411,6 +426,7 @@ int janus_h2_hpack_decode_context(janus_h2_hpack_context_t *context, const unsig
     }
     *count = 0;
     janus_h2_field_used = 0;
+    janus_h2_huffman_used = 0;
 
     while (position < length) {
         uint8_t first = data[position];
@@ -537,14 +553,49 @@ static int janus_h2_hpack_encode_int(janus_buffer_t *output, uint8_t first_bits,
 }
 
 static int janus_h2_hpack_encode_string(janus_buffer_t *output, const char *data, size_t length) {
-    int result = janus_h2_hpack_encode_int(output, 0, 7, length);
+    size_t bit_length = 0;
+    size_t huffman_length;
+    size_t index;
+    uint64_t accumulator = 0;
+    unsigned bits = 0;
+    int result;
 
+    for (index = 0; index < length; index++) {
+        bit_length += janus_h2_huffman_lengths[(unsigned char)data[index]];
+    }
+    huffman_length = (bit_length + 7u) / 8u;
+    if (length != 0 && huffman_length < length) {
+        result = janus_h2_hpack_encode_int(output, 0x80u, 7, huffman_length);
+        if (result != 0) {
+            return result;
+        }
+        for (index = 0; index < length; index++) {
+            unsigned symbol = (unsigned char)data[index];
+            unsigned symbol_bits = janus_h2_huffman_lengths[symbol];
+
+            accumulator = (accumulator << symbol_bits) | janus_h2_huffman_codes[symbol];
+            bits += symbol_bits;
+            while (bits >= 8u) {
+                bits -= 8u;
+                result = janus_buffer_append_byte(output, (unsigned char)(accumulator >> bits));
+                if (result != 0) {
+                    return result;
+                }
+            }
+        }
+        if (bits != 0u) {
+            accumulator = (accumulator << (8u - bits)) | ((1u << (8u - bits)) - 1u);
+            return janus_buffer_append_byte(output, (unsigned char)accumulator);
+        }
+        return 0;
+    }
+
+    result = janus_h2_hpack_encode_int(output, 0, 7, length);
     if (result != 0) {
         return result;
     }
     return janus_buffer_append(output, data, length);
 }
-
 static uint64_t janus_h2_hpack_find_exact(const char *name, size_t name_len, const char *value,
                                           size_t value_len) {
     uint64_t index;
@@ -560,6 +611,35 @@ static uint64_t janus_h2_hpack_find_exact(const char *name, size_t name_len, con
     return 0;
 }
 
+static uint64_t janus_h2_hpack_dynamic_find_exact(const janus_h2_hpack_context_t *context,
+                                                  const char *name, size_t name_len,
+                                                  const char *value, size_t value_len) {
+    size_t index;
+
+    for (index = 0; index < context->count; index++) {
+        const janus_h2_hpack_dynamic_entry_t *entry = &context->entries[index];
+
+        if (entry->name_len == name_len && memcmp(entry->name, name, name_len) == 0 &&
+            entry->value_len == value_len && memcmp(entry->value, value, value_len) == 0) {
+            return 62u + index;
+        }
+    }
+    return 0;
+}
+
+static uint64_t janus_h2_hpack_dynamic_find_name(const janus_h2_hpack_context_t *context,
+                                                 const char *name, size_t name_len) {
+    size_t index;
+
+    for (index = 0; index < context->count; index++) {
+        const janus_h2_hpack_dynamic_entry_t *entry = &context->entries[index];
+
+        if (entry->name_len == name_len && memcmp(entry->name, name, name_len) == 0) {
+            return 62u + index;
+        }
+    }
+    return 0;
+}
 static uint64_t janus_h2_hpack_find_name(const char *name, size_t name_len) {
     uint64_t index;
 
@@ -576,10 +656,51 @@ static uint64_t janus_h2_hpack_find_name(const char *name, size_t name_len) {
 int janus_h2_hpack_encode_context(janus_h2_hpack_context_t *context,
                                   const janus_h2_header_field_t *fields, size_t count,
                                   janus_buffer_t *output) {
-    (void)context;
-    return janus_h2_hpack_encode(fields, count, output);
-}
+    size_t index;
+    int result;
 
+    if (context == NULL || fields == NULL || output == NULL) {
+        return -EINVAL;
+    }
+
+    for (index = 0; index < count; index++) {
+        const janus_h2_header_field_t *field = &fields[index];
+        uint64_t match =
+            janus_h2_hpack_find_exact(field->name, field->name_len, field->value, field->value_len);
+
+        if (match == 0) {
+            match = janus_h2_hpack_dynamic_find_exact(context, field->name, field->name_len,
+                                                      field->value, field->value_len);
+        }
+        if (match != 0) {
+            result = janus_h2_hpack_encode_int(output, 0x80u, 7, match);
+            if (result != 0) {
+                return result;
+            }
+            continue;
+        }
+
+        match = janus_h2_hpack_find_name(field->name, field->name_len);
+        if (match == 0) {
+            match = janus_h2_hpack_dynamic_find_name(context, field->name, field->name_len);
+        }
+        result = janus_h2_hpack_encode_int(output, 0x40u, 6, match);
+        if (result == 0 && match == 0) {
+            result = janus_h2_hpack_encode_string(output, field->name, field->name_len);
+        }
+        if (result == 0) {
+            result = janus_h2_hpack_encode_string(output, field->value, field->value_len);
+        }
+        if (result == 0) {
+            result = janus_h2_hpack_dynamic_add(context, field->name, field->name_len, field->value,
+                                                field->value_len);
+        }
+        if (result != 0) {
+            return result;
+        }
+    }
+    return 0;
+}
 int janus_h2_hpack_encode(const janus_h2_header_field_t *fields, size_t count,
                           janus_buffer_t *output) {
     size_t index;

@@ -117,3 +117,94 @@ int test_h2_hpack_dynamic(void) {
     janus_h2_hpack_context_destroy(context);
     return 0;
 }
+
+int test_h2_hpack_rfc7541(void) {
+    static const unsigned char first[] = {0x82, 0x86, 0x84, 0x41, 0x8c, 0xf1, 0xe3, 0xc2, 0xe5,
+                                          0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff};
+    static const unsigned char second[] = {0x82, 0x86, 0x84, 0xbe, 0x58, 0x86,
+                                           0xa8, 0xeb, 0x10, 0x64, 0x9c, 0xbf};
+    static const unsigned char third[] = {0x82, 0x86, 0x84, 0xbf, 0xbe, 0x40, 0x88, 0x25, 0xa8,
+                                          0x49, 0xe9, 0x5b, 0xa9, 0x7d, 0x7f, 0x89, 0x25, 0xa8,
+                                          0x49, 0xe9, 0x5b, 0xb8, 0xe8, 0xb4, 0xbf};
+    janus_h2_hpack_context_t *context = NULL;
+    janus_h2_header_field_t fields[8];
+    size_t count = 0;
+    size_t consumed = 0;
+
+    JT_ASSERT_EQ_I64(janus_h2_hpack_context_init(&context, 4096), 0);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_decode_context(context, first, sizeof(first), fields, 8, &count,
+                                                   &consumed, 4096),
+                     0);
+    JT_ASSERT_EQ_U64(count, 4);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_decode_context(context, second, sizeof(second), fields, 8,
+                                                   &count, &consumed, 4096),
+                     0);
+    JT_ASSERT_EQ_U64(count, 5);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_decode_context(context, third, sizeof(third), fields, 8, &count,
+                                                   &consumed, 4096),
+                     0);
+    JT_ASSERT_EQ_U64(count, 6);
+    JT_ASSERT_MEM_EQ(fields[5].name, "custom-key", 10);
+    JT_ASSERT_MEM_EQ(fields[5].value, "custom-value", 12);
+    janus_h2_hpack_context_destroy(context);
+    return 0;
+}
+
+int test_h2_hpack_limits(void) {
+    static const unsigned char repeated[] = {0x82, 0x82, 0x82, 0x82, 0x82, 0x82};
+    static const unsigned char first_entry[] = {0x40, 0x03, 'x', '-', 'a', 0x01, '1'};
+    static const unsigned char second_entry[] = {0x40, 0x03, 'x', '-', 'b', 0x01, '2'};
+    static const unsigned char old_dynamic[] = {0xbf};
+    janus_h2_hpack_context_t *context = NULL;
+    janus_h2_header_field_t fields[8];
+    size_t count = 0;
+    size_t consumed = 0;
+
+    JT_ASSERT_EQ_I64(
+        janus_h2_hpack_decode(repeated, sizeof(repeated), fields, 8, &count, &consumed, 64),
+        -E2BIG);
+
+    JT_ASSERT_EQ_I64(janus_h2_hpack_context_init(&context, 64), 0);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_decode_context(context, first_entry, sizeof(first_entry),
+                                                   fields, 8, &count, &consumed, 4096),
+                     0);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_decode_context(context, second_entry, sizeof(second_entry),
+                                                   fields, 8, &count, &consumed, 4096),
+                     0);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_decode_context(context, old_dynamic, sizeof(old_dynamic),
+                                                   fields, 8, &count, &consumed, 4096),
+                     -EINVAL);
+    janus_h2_hpack_context_destroy(context);
+    return 0;
+}
+
+int test_h2_hpack_encode_context(void) {
+    janus_h2_hpack_context_t *encoder = NULL;
+    janus_h2_hpack_context_t *decoder = NULL;
+    janus_h2_header_field_t input[2] = {
+        {":method", 7, "GET", 3},
+        {"x-test", 6, "value", 5},
+    };
+    janus_h2_header_field_t output[4];
+    janus_buffer_t encoded;
+    size_t count = 0;
+    size_t consumed = 0;
+
+    JT_ASSERT_EQ_I64(janus_h2_hpack_context_init(&encoder, 4096), 0);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_context_init(&decoder, 4096), 0);
+    JT_ASSERT_EQ_I64(janus_buffer_init(&encoded, 64), 0);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_encode_context(encoder, input, 2, &encoded), 0);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_decode_context(decoder, janus_buffer_const_data(&encoded),
+                                                   janus_buffer_length(&encoded), output, 4, &count,
+                                                   &consumed, 4096),
+                     0);
+    JT_ASSERT_EQ_U64(count, 2);
+    JT_ASSERT_MEM_EQ(output[0].name, ":method", 7);
+    JT_ASSERT_MEM_EQ(output[0].value, "GET", 3);
+    JT_ASSERT_MEM_EQ(output[1].name, "x-test", 6);
+    JT_ASSERT_MEM_EQ(output[1].value, "value", 5);
+    janus_buffer_free(&encoded);
+    janus_h2_hpack_context_destroy(decoder);
+    janus_h2_hpack_context_destroy(encoder);
+    return 0;
+}
