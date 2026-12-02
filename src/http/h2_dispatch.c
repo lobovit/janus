@@ -218,7 +218,8 @@ static int janus_h2_dispatch_proxy(janus_h2_dispatch_t *dispatch,
         stream->request.content_length != (uint64_t)body_length) {
         stream->proxy_pending = false;
         return janus_h2_dispatch_send_response(dispatch, stream, 400, "content-length mismatch\n",
-                                               22, stream->request.method == JANUS_HTTP_METHOD_HEAD,
+                                               sizeof("content-length mismatch\n") - 1u,
+                                               stream->request.method == JANUS_HTTP_METHOD_HEAD,
                                                output, error);
     }
     if (stream->request.body_mode == JANUS_HTTP_BODY_NONE && body_length != 0) {
@@ -457,6 +458,16 @@ static int janus_h2_dispatch_handle_data(janus_h2_dispatch_t *dispatch,
         return -EINVAL;
     }
     length = header->length - offset - padding;
+    if (stream->request.body_mode == JANUS_HTTP_BODY_CONTENT_LENGTH &&
+        ((uint64_t)janus_buffer_length(&stream->body) > stream->request.content_length ||
+         (uint64_t)length >
+             stream->request.content_length - (uint64_t)janus_buffer_length(&stream->body))) {
+        stream->proxy_pending = false;
+        return janus_h2_dispatch_send_response(dispatch, stream, 400, "content-length mismatch\n",
+                                               sizeof("content-length mismatch\n") - 1u,
+                                               stream->request.method == JANUS_HTTP_METHOD_HEAD,
+                                               output, error);
+    }
     if (dispatch->limits.max_body_bytes != JANUS_HTTP_LIMIT_UNLIMITED &&
         (janus_buffer_length(&stream->body) > dispatch->limits.max_body_bytes ||
          length > dispatch->limits.max_body_bytes - janus_buffer_length(&stream->body))) {
