@@ -26,6 +26,7 @@ typedef struct janus_http_limits {
     size_t max_chunk_line;
     size_t max_trailer_bytes;
     size_t max_trailer_count;
+    uint32_t h2_settings_timeout_ms;
     bool allow_underscore_headers;
     bool merge_slashes;
 } janus_http_limits_t;

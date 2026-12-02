@@ -295,6 +295,35 @@ int janus_net_set_send_timeout(janus_socket_t fd, uint32_t milliseconds) {
     return janus_net_set_timeout(fd, SO_SNDTIMEO, milliseconds);
 }
 
+int janus_net_get_recv_timeout(janus_socket_t fd, uint32_t *milliseconds) {
+    if (!janus_net_is_valid(fd) || milliseconds == NULL) {
+        return -EINVAL;
+    }
+#if defined(_WIN32)
+    {
+        DWORD timeout = 0;
+        int length = (int)sizeof(timeout);
+
+        if (getsockopt((SOCKET)fd, SOL_SOCKET, SO_RCVTIMEO, (char *)&timeout, &length) != 0) {
+            return janus_net_last_error();
+        }
+        *milliseconds = (uint32_t)timeout;
+    }
+#else
+    {
+        struct timeval timeout;
+        socklen_t length = (socklen_t)sizeof(timeout);
+
+        if (getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, &length) != 0) {
+            return -errno;
+        }
+        *milliseconds =
+            (uint32_t)((uint64_t)timeout.tv_sec * 1000u + (uint64_t)timeout.tv_usec / 1000u);
+    }
+#endif
+    return 0;
+}
+
 int janus_net_set_close_on_exec(janus_socket_t fd, bool enabled) {
     if (!janus_net_is_valid(fd)) {
         return -EBADF;

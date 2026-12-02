@@ -23,6 +23,7 @@ int test_caddyfile_basic(void) {
         "    }\n"
         "    limits {\n"
         "        max_body_bytes 2048\n"
+        "        h2_settings_timeout_ms 1500\n"
         "        merge_slashes false\n"
         "    }\n"
         "    timeouts {\n"
@@ -60,6 +61,7 @@ int test_caddyfile_basic(void) {
     JT_ASSERT_EQ_I64(config.logging.level, JANUS_LOG_DEBUG);
     JT_ASSERT(config.logging.json);
     JT_ASSERT_EQ_U64(config.limits.max_body_bytes, 2048);
+    JT_ASSERT_EQ_U64(config.limits.h2_settings_timeout_ms, 1500);
     JT_ASSERT(!config.limits.merge_slashes);
     JT_ASSERT_EQ_U64(config.timeouts.client_idle_ms, 1000);
     JT_ASSERT_EQ_U64(config.proxy.backlog, 64);

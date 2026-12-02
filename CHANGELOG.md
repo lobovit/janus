@@ -48,8 +48,8 @@ pre-1.0 convention that breaking changes bump the minor version.
   buffered request bodies, queued outbound flow control, fragmented h2c preface
   detection, request/response trailer forwarding, interim 1xx handling, early
   Content-Length overrun rejection, RST_STREAM(STREAM_CLOSED) for HEADERS after
-  END_STREAM, and native upstream HTTP/2 over TLS ALPN and h2c with
-  SETTINGS/window flow control,
+  END_STREAM, SETTINGS ACK timeout with GOAWAY(SETTINGS_TIMEOUT), and native
+  upstream HTTP/2 over TLS ALPN and h2c with SETTINGS/window flow control,
   including streamed request bodies across flow-control windows, plus TLS ALPN
   negotiation and an HPACK fuzz target. Full multiplexing is not implemented yet.
 - Initial black-box Python integration suite for HTTP/1.1, reverse proxy, admin

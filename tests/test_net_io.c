@@ -18,6 +18,7 @@ int test_net_listen_connect(void) {
     uint16_t port = 0;
     size_t transferred = 0;
     size_t received = 0;
+    uint32_t timeout_ms = 0;
 
     janus_error_clear(&err);
     JT_ASSERT_EQ_I64(janus_net_init(), 0);
@@ -39,6 +40,9 @@ int test_net_listen_connect(void) {
     JT_ASSERT_EQ_I64(janus_net_set_keepalive(client, true), 0);
     JT_ASSERT_EQ_I64(janus_net_set_nonblocking(server, true), 0);
     JT_ASSERT_EQ_I64(janus_net_set_nonblocking(server, false), 0);
+    JT_ASSERT_EQ_I64(janus_net_set_recv_timeout(client, 1500), 0);
+    JT_ASSERT_EQ_I64(janus_net_get_recv_timeout(client, &timeout_ms), 0);
+    JT_ASSERT_EQ_U64(timeout_ms, 1500);
 
     janus_io_init(&client_io, client);
     janus_io_init(&server_io, server);

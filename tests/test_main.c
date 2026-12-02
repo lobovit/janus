@@ -97,6 +97,7 @@ int main(void) {
         {"h2: dispatch respond", test_h2_dispatch_respond},
         {"h2: dispatch content-length overrun", test_h2_dispatch_content_length_overrun},
         {"h2: serve respond", test_h2_serve_respond},
+        {"h2: serve settings timeout", test_h2_serve_settings_timeout},
         {"h2: client request", test_h2_client_request},
         {"h2: client interim headers", test_h2_client_interim_headers},
         {"h2: proxy upstream", test_connection_proxy_h2},

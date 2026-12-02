@@ -16,6 +16,7 @@ void janus_http_limits_defaults(janus_http_limits_t *limits) {
     limits->max_chunk_line = 4096;
     limits->max_trailer_bytes = 8192;
     limits->max_trailer_count = 32;
+    limits->h2_settings_timeout_ms = 10000u;
     limits->allow_underscore_headers = false;
     limits->merge_slashes = true;
 }

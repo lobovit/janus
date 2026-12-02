@@ -3,8 +3,10 @@
 #include <errno.h>
 #include <string.h>
 
+#include "janus/core/deadline.h"
 #include "janus/http/h2_conn.h"
 #include "janus/http/h2_dispatch.h"
+#include "janus/platform/net.h"
 
 static int janus_h2_serve_flush(janus_io_t *io, janus_buffer_t *output, janus_error_t *error) {
     const unsigned char *data = janus_buffer_const_data(output);
@@ -37,6 +39,11 @@ int janus_h2_serve_prefix(const janus_router_t *router, janus_io_t *io, const ch
     janus_h2_dispatch_t *dispatch;
     janus_h2_settings_t settings;
     janus_buffer_t output;
+    janus_deadline_t settings_deadline;
+    uint32_t settings_timeout_ms;
+    uint32_t original_recv_timeout = 0;
+    bool timeout_saved = false;
+    bool deadline_armed = false;
     int result = 0;
 
     (void)peer;
@@ -44,6 +51,15 @@ int janus_h2_serve_prefix(const janus_router_t *router, janus_io_t *io, const ch
     if (io == NULL) {
         JANUS_ERROR_SET(error, -EINVAL, "invalid HTTP/2 serve arguments");
         return -EINVAL;
+    }
+    janus_deadline_clear(&settings_deadline);
+    if (limits != NULL) {
+        settings_timeout_ms = limits->h2_settings_timeout_ms;
+    } else {
+        janus_http_limits_t defaults;
+
+        janus_http_limits_defaults(&defaults);
+        settings_timeout_ms = defaults.h2_settings_timeout_ms;
     }
     janus_h2_settings_defaults(&settings);
     settings.has_max_concurrent_streams = true;
@@ -87,10 +103,50 @@ int janus_h2_serve_prefix(const janus_router_t *router, janus_io_t *io, const ch
         unsigned char scratch[4096];
         size_t bytes_read = 0;
 
+        if (connection.settings_acked && deadline_armed) {
+            janus_deadline_clear(&settings_deadline);
+            deadline_armed = false;
+            if (timeout_saved) {
+                (void)janus_net_set_recv_timeout(io->fd, original_recv_timeout);
+            }
+        }
+        if (!deadline_armed && !connection.settings_acked &&
+            connection.state != JANUS_H2_CONN_PREFACE && settings_timeout_ms != 0) {
+            janus_deadline_set_ms(&settings_deadline, settings_timeout_ms);
+            deadline_armed = true;
+            if (!timeout_saved && janus_net_get_recv_timeout(io->fd, &original_recv_timeout) == 0) {
+                timeout_saved = true;
+            }
+        }
+        if (deadline_armed && !connection.settings_acked) {
+            int64_t remaining = janus_deadline_remaining_ms(&settings_deadline);
+
+            if (remaining <= 0) {
+                result = janus_h2_goaway_encode(&output, connection.last_stream_id,
+                                                JANUS_H2_ERROR_SETTINGS_TIMEOUT, NULL, 0);
+                if (result == 0) {
+                    connection.state = JANUS_H2_CONN_CLOSED;
+                    result = janus_h2_serve_flush(io, &output, error);
+                }
+                break;
+            }
+            if (timeout_saved) {
+                uint32_t wait_ms = (uint32_t)remaining;
+
+                if (original_recv_timeout != 0 && original_recv_timeout < wait_ms) {
+                    wait_ms = original_recv_timeout;
+                }
+                (void)janus_net_set_recv_timeout(io->fd, wait_ms);
+            }
+        }
+
         result = janus_io_read(io, scratch, sizeof(scratch), &bytes_read);
         if (result != 0) {
             if (result == -EAGAIN || result == -ETIMEDOUT) {
                 result = 0;
+                if (deadline_armed && !connection.settings_acked) {
+                    continue;
+                }
             } else {
                 JANUS_ERROR_SET(error, result, "HTTP/2 read failed");
             }
@@ -117,6 +173,9 @@ int janus_h2_serve_prefix(const janus_router_t *router, janus_io_t *io, const ch
     }
 
 cleanup:
+    if (timeout_saved) {
+        (void)janus_net_set_recv_timeout(io->fd, original_recv_timeout);
+    }
     janus_buffer_free(&output);
     janus_h2_connection_destroy(&connection);
     janus_h2_dispatch_destroy(dispatch);

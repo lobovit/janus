@@ -18,7 +18,8 @@ int test_config_valid(void) {
     static const char text[] = "{"
                                "\"workers\":4,"
                                "\"limits\":{\"max_request_line\":4096,\"max_header_bytes\":8192,"
-                               "\"max_body_bytes\":2048,\"allow_underscore_headers\":true,"
+                               "\"max_body_bytes\":2048,\"h2_settings_timeout_ms\":1500,"
+                               "\"allow_underscore_headers\":true,"
                                "\"merge_slashes\":false},"
                                "\"timeouts\":{\"client_idle_ms\":1000,\"upstream_connect_ms\":500,"
                                "\"upstream_io_ms\":700,\"pool_idle_ms\":900,"
@@ -59,6 +60,7 @@ int test_config_valid(void) {
     JT_ASSERT_EQ_U64(config.limits.max_request_line, 4096);
     JT_ASSERT_EQ_U64(config.limits.max_header_bytes, 8192);
     JT_ASSERT_EQ_U64(config.limits.max_body_bytes, 2048);
+    JT_ASSERT_EQ_U64(config.limits.h2_settings_timeout_ms, 1500);
     JT_ASSERT(config.limits.allow_underscore_headers);
     JT_ASSERT(!config.limits.merge_slashes);
     JT_ASSERT_EQ_U64(config.timeouts.client_idle_ms, 1000);

@@ -19,6 +19,7 @@ typedef struct jt_h2_serve_server {
     const janus_router_t *router;
     const unsigned char *prefix;
     size_t prefix_len;
+    const janus_http_limits_t *limits;
     int result;
 } jt_h2_serve_server_t;
 
@@ -29,8 +30,8 @@ static int jt_h2_serve_main(void *argument) {
 
     janus_io_init(&io, server->fd);
     janus_error_clear(&error);
-    server->result = janus_h2_serve_prefix(server->router, &io, "test", NULL, NULL, server->prefix,
-                                           server->prefix_len, &error);
+    server->result = janus_h2_serve_prefix(server->router, &io, "test", NULL, server->limits,
+                                           server->prefix, server->prefix_len, &error);
     return 0;
 }
 
@@ -216,5 +217,108 @@ cleanup:
     janus_net_close(listener);
     janus_net_shutdown();
 #undef JT_H2_SERVE_CHECK
+    return result;
+}
+
+int test_h2_serve_settings_timeout(void) {
+    static const unsigned char client_settings[] = {0x00, 0x00, 0x00, 0x04, 0x00,
+                                                    0x00, 0x00, 0x00, 0x00};
+    janus_http_limits_t limits;
+    jt_h2_serve_server_t server;
+    janus_io_t client_io;
+    janus_error_t error;
+    janus_socket_t listener = JANUS_INVALID_SOCKET;
+    janus_socket_t client = JANUS_INVALID_SOCKET;
+    janus_socket_t server_fd = JANUS_INVALID_SOCKET;
+    janus_thread_t thread;
+    unsigned char input[1024];
+    size_t used = 0;
+    uint16_t port = 0;
+    char peer[64];
+    bool thread_started = false;
+    bool saw_goaway = false;
+    int result = 1;
+
+#define JT_H2_SETTINGS_CHECK(condition)                                                            \
+    do {                                                                                           \
+        if (!(condition)) {                                                                        \
+            (void)fprintf(stderr, "  %s:%d: H2 settings check failed: %s\n", __FILE__, __LINE__,   \
+                          #condition);                                                             \
+            goto cleanup;                                                                          \
+        }                                                                                          \
+    } while (0)
+
+    memset(&server, 0, sizeof(server));
+    janus_http_limits_defaults(&limits);
+    limits.h2_settings_timeout_ms = 80;
+    JT_H2_SETTINGS_CHECK(janus_net_init() == 0);
+    JT_H2_SETTINGS_CHECK(janus_net_listen("127.0.0.1", 0, 4, &listener, &error) == 0);
+    JT_H2_SETTINGS_CHECK(janus_net_local_port(listener, &port, &error) == 0);
+    JT_H2_SETTINGS_CHECK(janus_net_connect("127.0.0.1", port, false, &client, &error) == 0);
+    JT_H2_SETTINGS_CHECK(janus_net_accept(listener, &server_fd, peer, sizeof(peer), &error) == 0);
+    (void)janus_net_set_recv_timeout(client, 5000);
+    (void)janus_net_set_send_timeout(client, 5000);
+    (void)janus_net_set_recv_timeout(server_fd, 5000);
+    (void)janus_net_set_send_timeout(server_fd, 5000);
+    server.fd = server_fd;
+    server.router = NULL;
+    server.limits = &limits;
+    JT_H2_SETTINGS_CHECK(janus_thread_create(&thread, jt_h2_serve_main, &server) == 0);
+    thread_started = true;
+    janus_io_init(&client_io, client);
+    JT_H2_SETTINGS_CHECK(
+        janus_io_write(&client_io, JANUS_H2_PREFACE, JANUS_H2_PREFACE_LEN, &used) == 0);
+    JT_H2_SETTINGS_CHECK(
+        janus_io_write(&client_io, client_settings, sizeof(client_settings), &used) == 0);
+
+    used = 0;
+    while (!saw_goaway && used < sizeof(input)) {
+        size_t bytes_read = 0;
+        size_t offset = 0;
+
+        JT_H2_SETTINGS_CHECK(
+            janus_io_read(&client_io, input + used, sizeof(input) - used, &bytes_read) == 0);
+        JT_H2_SETTINGS_CHECK(bytes_read != 0);
+        used += bytes_read;
+        while (offset + 9u <= used) {
+            janus_h2_frame_header_t header;
+
+            JT_H2_SETTINGS_CHECK(
+                janus_h2_frame_header_parse(input + offset, used - offset, 16384, &header) == 0);
+            if (offset + 9u + header.length > used) {
+                break;
+            }
+            if (header.type == JANUS_H2_FRAME_GOAWAY) {
+                uint32_t last_stream_id = 0;
+                uint32_t error_code = 0;
+                const unsigned char *debug = NULL;
+                size_t debug_len = 0;
+
+                JT_H2_SETTINGS_CHECK(janus_h2_goaway_parse(input + offset + 9u, header.length,
+                                                           &last_stream_id, &error_code, &debug,
+                                                           &debug_len) == 0);
+                JT_H2_SETTINGS_CHECK(error_code == JANUS_H2_ERROR_SETTINGS_TIMEOUT);
+                saw_goaway = true;
+            }
+            offset += 9u + header.length;
+        }
+    }
+    JT_H2_SETTINGS_CHECK(saw_goaway);
+    result = 0;
+
+cleanup:
+    if (thread_started) {
+        janus_net_close(client);
+        client = JANUS_INVALID_SOCKET;
+        (void)janus_thread_join(&thread);
+        if (server.result != 0) {
+            result = 1;
+        }
+    }
+    janus_net_close(client);
+    janus_net_close(server_fd);
+    janus_net_close(listener);
+    janus_net_shutdown();
+#undef JT_H2_SETTINGS_CHECK
     return result;
 }

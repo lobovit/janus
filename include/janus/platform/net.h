@@ -56,6 +56,7 @@ int janus_net_set_close_on_exec(janus_socket_t fd, bool enabled);
  */
 int janus_net_set_recv_timeout(janus_socket_t fd, uint32_t milliseconds);
 int janus_net_set_send_timeout(janus_socket_t fd, uint32_t milliseconds);
+int janus_net_get_recv_timeout(janus_socket_t fd, uint32_t *milliseconds);
 
 /**
  * janus_net_listen - Bind and listen on @host:@port.

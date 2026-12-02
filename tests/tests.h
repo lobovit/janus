@@ -109,6 +109,7 @@ int test_h2_response_flow_control(void);
 int test_h2_dispatch_respond(void);
 int test_h2_dispatch_content_length_overrun(void);
 int test_h2_serve_respond(void);
+int test_h2_serve_settings_timeout(void);
 int test_h2_client_request(void);
 int test_h2_client_interim_headers(void);
 int test_connection_proxy_h2(void);
