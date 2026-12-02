@@ -42,7 +42,7 @@ jobs:
       - name: Install toolchain
         shell: pwsh
         run: |
-          choco install llvm make openssl -y --no-progress
+          choco install llvm make -y --no-progress
           $openssl = Get-ChildItem 'C:\Program Files' -Directory | Where-Object { $_.Name -like 'OpenSSL*' } | Select-Object -First 1
           if (-not $openssl) { throw 'OpenSSL installation not found' }
           "OPENSSL_DIR=$($openssl.FullName -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
