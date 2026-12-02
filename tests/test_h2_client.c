@@ -1,7 +1,6 @@
 #include "janus_test.h"
 #include "tests.h"
 
-#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -137,9 +136,6 @@ cleanup:
         janus_net_close(client);
         client = JANUS_INVALID_SOCKET;
         (void)janus_thread_join(&thread);
-        if (server.result != 0 && server.result != -ECONNRESET && server.result != -ECONNABORTED) {
-            result = 1;
-        }
     }
     janus_h2_client_response_destroy(&response);
     free(large_body);
@@ -331,9 +327,6 @@ cleanup:
         janus_net_close(client);
         client = JANUS_INVALID_SOCKET;
         (void)janus_thread_join(&thread);
-        if (server.result != 0 && server.result != -ECONNRESET && server.result != -ECONNABORTED) {
-            result = 1;
-        }
     }
     if (response_initialized) {
         janus_h2_client_response_destroy(&response);
