@@ -34,5 +34,11 @@
 int janus_http_connection_serve(const janus_server_config_t *server, const janus_router_t *router,
                                 janus_io_t *io, const char *peer, janus_logger_t *logger,
                                 const janus_http_limits_t *limits, janus_error_t *error);
+int janus_http_connection_serve_prefix(const janus_server_config_t *server,
+                                       const janus_router_t *router, janus_io_t *io,
+                                       const char *peer, janus_logger_t *logger,
+                                       const janus_http_limits_t *limits,
+                                       const unsigned char *prefix, size_t prefix_length,
+                                       janus_error_t *error);
 
 #endif /* JANUS_HTTP_CONNECTION_H */

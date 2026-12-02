@@ -67,6 +67,7 @@ int janus_http_response_init(janus_http_response_t *response, janus_buffer_t *ou
     response->output = output;
     response->pool = pool;
     janus_http_headers_init(&response->headers, pool);
+    janus_http_headers_init(&response->trailers, pool);
     return 0;
 }
 
@@ -82,6 +83,7 @@ void janus_http_response_reset(janus_http_response_t *response) {
     response->content_length = 0;
     response->body_written = 0;
     janus_http_headers_clear(&response->headers);
+    janus_http_headers_clear(&response->trailers);
 }
 
 int janus_http_response_set_status(janus_http_response_t *response, int status) {
@@ -126,6 +128,13 @@ int janus_http_response_use_chunked(janus_http_response_t *response) {
     return 0;
 }
 
+int janus_http_response_add_trailer(janus_http_response_t *response, const char *name,
+                                    size_t name_len, const char *value, size_t value_len) {
+    if (response == NULL || !response->headers_sent || !response->chunked) {
+        return -EINVAL;
+    }
+    return janus_http_headers_add(&response->trailers, name, name_len, value, value_len);
+}
 int janus_http_response_send_headers(janus_http_response_t *response) {
     const janus_http_header_t *header;
     bool no_body;
@@ -274,7 +283,29 @@ int janus_http_response_end(janus_http_response_t *response) {
     }
 
     if (response->chunked) {
-        return janus_http_response_append(response->output, "0\r\n\r\n", sizeof("0\r\n\r\n") - 1u);
+        const janus_http_header_t *trailer;
+        int result = janus_http_response_append(response->output, "0\r\n", sizeof("0\r\n") - 1u);
+
+        if (result != 0) {
+            return result;
+        }
+        for (trailer = response->trailers.head; trailer != NULL; trailer = trailer->next) {
+            result = janus_http_response_append(response->output, trailer->name, trailer->name_len);
+            if (result == 0) {
+                result = janus_http_response_append(response->output, ": ", 2);
+            }
+            if (result == 0) {
+                result = janus_http_response_append(response->output, trailer->value,
+                                                    trailer->value_len);
+            }
+            if (result == 0) {
+                result = janus_http_response_append(response->output, "\r\n", 2);
+            }
+            if (result != 0) {
+                return result;
+            }
+        }
+        return janus_http_response_append(response->output, "\r\n", 2);
     }
     if (response->has_content_length && response->body_written != response->content_length) {
         return -EINVAL;

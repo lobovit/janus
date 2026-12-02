@@ -30,9 +30,9 @@ static int janus_h2_serve_flush(janus_io_t *io, janus_buffer_t *output, janus_er
     return 0;
 }
 
-int janus_h2_serve(const janus_router_t *router, janus_io_t *io, const char *peer,
-                   janus_logger_t *logger, const janus_http_limits_t *limits,
-                   janus_error_t *error) {
+int janus_h2_serve_prefix(const janus_router_t *router, janus_io_t *io, const char *peer,
+                          janus_logger_t *logger, const janus_http_limits_t *limits,
+                          const unsigned char *prefix, size_t prefix_length, janus_error_t *error) {
     janus_h2_connection_t connection;
     janus_h2_dispatch_t *dispatch;
     janus_h2_settings_t settings;
@@ -69,6 +69,20 @@ int janus_h2_serve(const janus_router_t *router, janus_io_t *io, const char *pee
         return -ENOMEM;
     }
 
+    if (prefix_length != 0) {
+        if (prefix == NULL ||
+            janus_h2_connection_feed(&connection, prefix, prefix_length, &output, error) != 0) {
+            result = -EINVAL;
+            goto cleanup;
+        }
+        if (janus_buffer_length(&output) != 0) {
+            result = janus_h2_serve_flush(io, &output, error);
+            if (result != 0) {
+                goto cleanup;
+            }
+        }
+    }
+
     while (connection.state != JANUS_H2_CONN_CLOSED && connection.state != JANUS_H2_CONN_ERROR) {
         unsigned char scratch[4096];
         size_t bytes_read = 0;
@@ -102,8 +116,15 @@ int janus_h2_serve(const janus_router_t *router, janus_io_t *io, const char *pee
         }
     }
 
+cleanup:
     janus_buffer_free(&output);
     janus_h2_connection_destroy(&connection);
     janus_h2_dispatch_destroy(dispatch);
     return result;
+}
+
+int janus_h2_serve(const janus_router_t *router, janus_io_t *io, const char *peer,
+                   janus_logger_t *logger, const janus_http_limits_t *limits,
+                   janus_error_t *error) {
+    return janus_h2_serve_prefix(router, io, peer, logger, limits, NULL, 0, error);
 }

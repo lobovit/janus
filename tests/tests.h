@@ -107,6 +107,7 @@ int test_h2_response_continuation_and_trailers(void);
 int test_h2_response_flow_control(void);
 int test_h2_dispatch_respond(void);
 int test_h2_serve_respond(void);
+int test_h2_client_request(void);
 int test_connection_proxy_h2(void);
 
 #if defined(JANUS_TLS)

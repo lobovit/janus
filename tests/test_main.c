@@ -95,6 +95,7 @@ int main(void) {
         {"h2: response flow control", test_h2_response_flow_control},
         {"h2: dispatch respond", test_h2_dispatch_respond},
         {"h2: serve respond", test_h2_serve_respond},
+        {"h2: client request", test_h2_client_request},
         {"h2: proxy upstream", test_connection_proxy_h2},
 #if defined(JANUS_TLS)
         {"tls: handshake and echo", test_tls_handshake},

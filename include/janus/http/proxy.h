@@ -58,7 +58,8 @@ int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
  */
 int janus_http_proxy_request_h2(const janus_reverse_proxy_config_t *config,
                                 const janus_http_request_t *request, const unsigned char *body,
-                                size_t body_length, const char *peer, janus_logger_t *logger,
+                                size_t body_length, const janus_http_headers_t *trailers,
+                                const char *peer, janus_logger_t *logger,
                                 janus_h2_response_t *client_response, int *status_out,
                                 bool *keep_alive_out, bool *started_out, janus_error_t *error);
 

@@ -449,6 +449,8 @@ static int janus_server_worker_main(void *argument) {
 
                 janus_io_init(&io, client);
                 bool use_h2 = false;
+                unsigned char prefix[24];
+                size_t prefix_len = 0;
 #if defined(JANUS_TLS)
                 if (worker->listeners[index].tls != NULL) {
                     janus_tls_connection_t *tls_connection = NULL;
@@ -478,25 +480,37 @@ static int janus_server_worker_main(void *argument) {
                 }
 #endif
                 if (!use_h2 && io.tls == NULL) {
-                    unsigned char preface[24];
-                    size_t preface_len = 0;
+                    for (;;) {
+                        size_t bytes_read = 0;
 
-                    if (janus_io_peek(&io, preface, sizeof(preface), &preface_len) == 0 &&
-                        janus_h2_preface_matches(preface, preface_len)) {
-                        use_h2 = true;
+                        if (prefix_len == sizeof(prefix)) {
+                            use_h2 = true;
+                            break;
+                        }
+                        if (janus_io_read(&io, prefix + prefix_len, 1, &bytes_read) != 0 ||
+                            bytes_read == 0) {
+                            break;
+                        }
+                        if (prefix[prefix_len] != (unsigned char)JANUS_H2_PREFACE[prefix_len]) {
+                            prefix_len++;
+                            break;
+                        }
+                        prefix_len++;
                     }
                 }
                 janus_error_clear(&connection_error);
                 if (use_h2) {
-                    if (janus_h2_serve(worker->listeners[index].router, &io, peer, worker->logger,
-                                       worker->limits, &connection_error) != 0 &&
+                    if (janus_h2_serve_prefix(worker->listeners[index].router, &io, peer,
+                                              worker->logger, worker->limits, prefix, prefix_len,
+                                              &connection_error) != 0 &&
                         worker->logger != NULL) {
                         JANUS_LOG_WARN(worker->logger, "h2", "connection error: %s",
                                        connection_error.message);
                     }
-                } else if (janus_http_connection_serve(
+                } else if (janus_http_connection_serve_prefix(
                                worker->listeners[index].server, worker->listeners[index].router,
-                               &io, peer, worker->logger, worker->limits, &connection_error) != 0 &&
+                               &io, peer, worker->logger, worker->limits, prefix, prefix_len,
+                               &connection_error) != 0 &&
                            worker->logger != NULL) {
                     JANUS_LOG_WARN(worker->logger, "http", "connection error: %s",
                                    connection_error.message);

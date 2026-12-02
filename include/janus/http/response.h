@@ -30,6 +30,7 @@ typedef struct janus_http_response {
     janus_buffer_t *output;
     janus_pool_t *pool;
     janus_http_headers_t headers;
+    janus_http_headers_t trailers;
 } janus_http_response_t;
 
 int janus_http_response_init(janus_http_response_t *response, janus_buffer_t *output,
@@ -42,6 +43,8 @@ int janus_http_response_add_header(janus_http_response_t *response, const char *
                                    size_t name_len, const char *value, size_t value_len);
 int janus_http_response_set_content_length(janus_http_response_t *response, uint64_t length);
 int janus_http_response_use_chunked(janus_http_response_t *response);
+int janus_http_response_add_trailer(janus_http_response_t *response, const char *name,
+                                    size_t name_len, const char *value, size_t value_len);
 
 int janus_http_response_send_headers(janus_http_response_t *response);
 int janus_http_response_write(janus_http_response_t *response, const void *data, size_t length);

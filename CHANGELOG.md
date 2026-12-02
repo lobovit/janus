@@ -45,8 +45,10 @@ pre-1.0 convention that breaking changes bump the minor version.
   connection/stream flow control with SETTINGS_INITIAL_WINDOW_SIZE adjustment,
   an H2 response writer with CONTINUATION/DATA/trailers, h2c/ALPN listener
   wiring, request dispatch to router/respond and reverse_proxy over H2 with
-  buffered request bodies and queued outbound flow control, plus TLS ALPN
-  negotiation and an HPACK fuzz target. Trailers are not forwarded; full
-  multiplexing and upstream H2 are not implemented yet.
+  buffered request bodies, queued outbound flow control, fragmented h2c preface
+  detection, request/response trailer forwarding and native upstream HTTP/2
+  over TLS ALPN with SETTINGS/window flow control, plus TLS ALPN negotiation
+  and an HPACK fuzz target. Full multiplexing and
+  upstream h2c are not implemented yet.
 - Linux and Windows CI, ASan/UBSan coverage, clang-tidy/static analysis and
   libFuzzer smoke targets.

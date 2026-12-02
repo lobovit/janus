@@ -26,6 +26,8 @@ typedef struct janus_h2_dispatch_stream {
     bool header_end_stream;
     bool trailers_end_stream;
     bool response_initialized;
+    janus_http_headers_t trailers;
+    bool trailers_initialized;
 } janus_h2_dispatch_stream_t;
 
 struct janus_h2_dispatch {
@@ -168,6 +170,40 @@ static janus_h2_stream_t *janus_h2_dispatch_connection_stream(janus_h2_dispatch_
     }
     return NULL;
 }
+static int janus_h2_dispatch_store_trailers(janus_h2_dispatch_t *dispatch,
+                                            janus_h2_dispatch_stream_t *stream,
+                                            const janus_h2_header_field_t *fields, size_t count,
+                                            janus_error_t *error) {
+    size_t index;
+
+    (void)dispatch;
+    if (!stream->trailers_initialized) {
+        janus_http_headers_init(&stream->trailers, stream->pool);
+        stream->trailers_initialized = true;
+    }
+    for (index = 0; index < count; index++) {
+        const janus_h2_header_field_t *field = &fields[index];
+
+        if (field->name_len == 0 || field->name[0] == ':' ||
+            janus_http_header_name_equals(field->name, field->name_len, "content-length") ||
+            janus_http_header_name_equals(field->name, field->name_len, "transfer-encoding") ||
+            janus_http_header_name_equals(field->name, field->name_len, "host") ||
+            janus_http_header_name_equals(field->name, field->name_len, "connection") ||
+            janus_http_header_name_equals(field->name, field->name_len, "te") ||
+            janus_http_header_name_equals(field->name, field->name_len, "trailer") ||
+            janus_http_header_name_equals(field->name, field->name_len, "upgrade") ||
+            janus_http_header_name_equals(field->name, field->name_len, "proxy-connection") ||
+            janus_http_header_name_equals(field->name, field->name_len, "keep-alive")) {
+            continue;
+        }
+        if (janus_http_headers_add(&stream->trailers, field->name, field->name_len, field->value,
+                                   field->value_len) != 0) {
+            JANUS_ERROR_SET(error, -ENOMEM, "out of memory storing HTTP/2 trailers");
+            return -ENOMEM;
+        }
+    }
+    return 0;
+}
 static int janus_h2_dispatch_proxy(janus_h2_dispatch_t *dispatch,
                                    janus_h2_dispatch_stream_t *stream, janus_buffer_t *output,
                                    janus_error_t *error) {
@@ -205,9 +241,10 @@ static int janus_h2_dispatch_proxy(janus_h2_dispatch_t *dispatch,
         }
         stream->response_initialized = true;
     }
-    result = janus_http_proxy_request_h2(&stream->handler->as.reverse_proxy, &stream->request,
-                                         body_length != 0 ? body : NULL, body_length, NULL, NULL,
-                                         &stream->response, &status, &keep_alive, &started, error);
+    result = janus_http_proxy_request_h2(
+        &stream->handler->as.reverse_proxy, &stream->request, body_length != 0 ? body : NULL,
+        body_length, stream->trailers_initialized ? &stream->trailers : NULL, NULL, NULL,
+        &stream->response, &status, &keep_alive, &started, error);
     (void)keep_alive;
     stream->proxy_pending = false;
     if (result == 0) {
@@ -347,6 +384,9 @@ static int janus_h2_dispatch_handle_headers(janus_h2_dispatch_t *dispatch,
             janus_buffer_length(&stream->block), trailers, sizeof(trailers) / sizeof(trailers[0]),
             &count, &consumed, dispatch->max_header_list);
         janus_buffer_clear(&stream->block);
+        if (result == 0) {
+            result = janus_h2_dispatch_store_trailers(dispatch, stream, trailers, count, error);
+        }
         if (result == 0 && stream->trailers_end_stream && stream->proxy_pending) {
             return janus_h2_dispatch_proxy(dispatch, stream, output, error);
         }
@@ -383,6 +423,9 @@ static int janus_h2_dispatch_handle_continuation(janus_h2_dispatch_t *dispatch,
             &count, &consumed, dispatch->max_header_list);
 
         janus_buffer_clear(&stream->block);
+        if (result == 0) {
+            result = janus_h2_dispatch_store_trailers(dispatch, stream, trailers, count, error);
+        }
         if (result == 0 && stream->trailers_end_stream && stream->proxy_pending) {
             return janus_h2_dispatch_proxy(dispatch, stream, output, error);
         }

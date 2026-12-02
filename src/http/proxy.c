@@ -8,6 +8,7 @@
 
 #include "janus/core/deadline.h"
 #include "janus/http/body.h"
+#include "janus/http/h2_client.h"
 #include "janus/http/h2_response.h"
 #include "janus/http/headers.h"
 #include "janus/http/limits.h"
@@ -119,6 +120,14 @@ static janus_tls_client_context_t *janus_proxy_tls_context_get(bool verify) {
     janus_error_clear(&error);
     if (janus_tls_client_context_create(verify, &created, &error) != 0) {
         return NULL;
+    }
+    {
+        static const char *const alpn[] = {"h2", "http/1.1"};
+
+        if (janus_tls_client_context_set_alpn(created, alpn, 2, &error) != 0) {
+            janus_tls_client_context_destroy(created);
+            return NULL;
+        }
     }
 
     janus_proxy_lock_acquire();
@@ -407,6 +416,8 @@ typedef struct janus_proxy_client {
     bool client_tls;
     bool head_only;
     bool no_body;
+    janus_http_headers_t trailers;
+    bool trailers_initialized;
 } janus_proxy_client_t;
 
 typedef struct janus_proxy_sink {
@@ -803,9 +814,84 @@ static int janus_proxy_client_write(janus_proxy_client_t *client, const unsigned
     return janus_proxy_flush_client(client->io, client->output, error);
 }
 
+static int janus_proxy_client_add_trailers(janus_proxy_client_t *client,
+                                           const janus_http_headers_t *source,
+                                           janus_error_t *error) {
+    const janus_http_header_t *header;
+
+    if (source == NULL || source->count == 0) {
+        return 0;
+    }
+    if (!client->trailers_initialized) {
+        janus_http_headers_init(&client->trailers, client->pool);
+        client->trailers_initialized = true;
+    }
+    for (header = source->head; header != NULL; header = header->next) {
+        if (janus_http_headers_add(&client->trailers, header->name, header->name_len, header->value,
+                                   header->value_len) != 0) {
+            JANUS_ERROR_SET(error, -ENOMEM, "out of memory copying response trailers");
+            return -ENOMEM;
+        }
+    }
+    return 0;
+}
+
 static int janus_proxy_client_end(janus_proxy_client_t *client, janus_error_t *error) {
     if (client->h2 != NULL) {
-        return client->h2->ended ? 0 : janus_h2_response_end(client->h2, NULL, 0, error);
+        janus_h2_header_field_t *fields = NULL;
+        size_t count = client->trailers_initialized ? client->trailers.count : 0;
+        size_t index = 0;
+        const janus_http_header_t *header;
+        int result;
+
+        if (client->h2->ended) {
+            return 0;
+        }
+        if (count != 0) {
+            fields = (janus_h2_header_field_t *)calloc(count, sizeof(*fields));
+            if (fields == NULL) {
+                JANUS_ERROR_SET(error, -ENOMEM, "out of memory copying response trailers");
+                return -ENOMEM;
+            }
+            for (header = client->trailers.head; header != NULL; header = header->next) {
+                char *name;
+                size_t name_index;
+
+                name = (char *)janus_pool_alloc(client->pool, header->name_len);
+                if (name == NULL) {
+                    free(fields);
+                    JANUS_ERROR_SET(error, -ENOMEM, "out of memory copying trailer name");
+                    return -ENOMEM;
+                }
+                for (name_index = 0; name_index < header->name_len; name_index++) {
+                    unsigned char ch = (unsigned char)header->name[name_index];
+
+                    if (ch >= 'A' && ch <= 'Z') {
+                        ch = (unsigned char)(ch + ('a' - 'A'));
+                    }
+                    name[name_index] = (char)ch;
+                }
+                fields[index].name = name;
+                fields[index].name_len = header->name_len;
+                fields[index].value = header->value;
+                fields[index].value_len = header->value_len;
+                index++;
+            }
+        }
+        result = janus_h2_response_end(client->h2, fields, count, error);
+        free(fields);
+        return result;
+    }
+    if (client->trailers_initialized) {
+        const janus_http_header_t *trailer;
+
+        for (trailer = client->trailers.head; trailer != NULL; trailer = trailer->next) {
+            if (janus_http_response_add_trailer(client->http1, trailer->name, trailer->name_len,
+                                                trailer->value, trailer->value_len) != 0) {
+                JANUS_ERROR_SET(error, -EIO, "failed to add client response trailer");
+                return -EIO;
+            }
+        }
     }
     if (janus_http_response_end(client->http1) != 0) {
         JANUS_ERROR_SET(error, -EIO, "failed to finish client response");
@@ -1031,8 +1117,11 @@ static int janus_proxy_stream_chunked(janus_io_t *upstream_io, janus_buffer_t *i
         janus_buffer_consume(input, consumed);
 
         if (result == JANUS_HTTP_BODY_DONE) {
+            const janus_http_headers_t *trailers = janus_http_body_trailers(&decoder);
+
+            result = janus_proxy_client_add_trailers(client, trailers, error);
             janus_http_body_decoder_destroy(&decoder);
-            return 0;
+            return result;
         }
         if (result == JANUS_HTTP_BODY_ERROR) {
             JANUS_ERROR_SET(error, -EIO, "invalid upstream chunked body");
@@ -1143,7 +1232,8 @@ static size_t janus_proxy_select_start(const janus_reverse_proxy_config_t *confi
 }
 
 static int janus_proxy_connect_one(const janus_upstream_config_t *upstream, janus_socket_t *fd_out,
-                                   void **tls_out, bool *from_pool_out, janus_error_t *error) {
+                                   void **tls_out, bool *from_pool_out, bool *h2_out,
+                                   janus_error_t *error) {
     char connect_host[256];
     const char *host = upstream->host;
     janus_socket_t fd = JANUS_INVALID_SOCKET;
@@ -1151,6 +1241,7 @@ static int janus_proxy_connect_one(const janus_upstream_config_t *upstream, janu
     int result;
 
     *tls_out = NULL;
+    *h2_out = false;
     if (janus_proxy_pool_acquire_usable(upstream, &fd, tls_out)) {
         *fd_out = fd;
         *from_pool_out = true;
@@ -1205,6 +1296,16 @@ static int janus_proxy_connect_one(const janus_upstream_config_t *upstream, janu
             JANUS_ERROR_SET(error, -EIO, "upstream TLS handshake failed: %s", local_error.message);
             return -EIO;
         }
+        {
+            const char *alpn = NULL;
+            size_t alpn_len = 0;
+
+            if (janus_tls_connection_selected_alpn((janus_tls_connection_t *)*tls_out, &alpn,
+                                                   &alpn_len) == 0 &&
+                alpn_len == 2 && memcmp(alpn, "h2", 2) == 0) {
+                *h2_out = true;
+            }
+        }
     }
 #else
     if (upstream->tls) {
@@ -1223,7 +1324,7 @@ static int janus_proxy_connect_upstreams(const janus_reverse_proxy_config_t *con
                                          size_t start_index,
                                          const janus_upstream_config_t **upstream_out,
                                          janus_socket_t *fd_out, void **tls_out,
-                                         bool *from_pool_out, janus_error_t *error) {
+                                         bool *from_pool_out, bool *h2_out, janus_error_t *error) {
     size_t count = config->upstream_count;
     size_t attempt;
     int last_error = -EIO;
@@ -1233,6 +1334,7 @@ static int janus_proxy_connect_upstreams(const janus_reverse_proxy_config_t *con
         size_t index = (start_index + attempt) % count;
         const janus_upstream_config_t *upstream = &config->upstreams[index];
         bool from_pool = false;
+        bool h2 = false;
         int result;
 
         if (!janus_proxy_health_available(upstream)) {
@@ -1240,10 +1342,11 @@ static int janus_proxy_connect_upstreams(const janus_reverse_proxy_config_t *con
         }
         any_available = true;
 
-        result = janus_proxy_connect_one(upstream, fd_out, tls_out, &from_pool, error);
+        result = janus_proxy_connect_one(upstream, fd_out, tls_out, &from_pool, &h2, error);
         if (result == 0) {
             *upstream_out = upstream;
             *from_pool_out = from_pool;
+            *h2_out = h2;
             return 0;
         }
         last_error = result;
@@ -1261,11 +1364,13 @@ static int janus_proxy_connect_upstreams(const janus_reverse_proxy_config_t *con
 static int janus_proxy_build_request(const janus_http_request_t *request,
                                      const janus_upstream_config_t *upstream,
                                      const unsigned char *body, size_t body_length,
-                                     const char *peer, bool client_tls, janus_buffer_t *output,
+                                     const janus_http_headers_t *trailers, const char *peer,
+                                     bool client_tls, janus_buffer_t *output,
                                      janus_error_t *error) {
     const janus_http_header_t *header;
     const char *method = request->method_name;
     size_t method_len = request->method_len;
+    bool chunked_body = trailers != NULL && trailers->count != 0;
 
     if (method == NULL) {
         method = janus_http_method_name(request->method);
@@ -1328,7 +1433,12 @@ static int janus_proxy_build_request(const janus_http_request_t *request,
         goto overflow;
     }
 
-    if (request->body_mode != JANUS_HTTP_BODY_NONE) {
+    if (chunked_body) {
+        if (janus_buffer_append(output, "Transfer-Encoding: chunked\r\n",
+                                sizeof("Transfer-Encoding: chunked\r\n") - 1u) != 0) {
+            goto overflow;
+        }
+    } else if (request->body_mode != JANUS_HTTP_BODY_NONE) {
         char content_length[32];
         int written = snprintf(content_length, sizeof(content_length), "Content-Length: %llu\r\n",
                                (unsigned long long)body_length);
@@ -1366,7 +1476,34 @@ static int janus_proxy_build_request(const janus_http_request_t *request,
     if (janus_buffer_append(output, "\r\n", sizeof("\r\n") - 1u) != 0) {
         goto overflow;
     }
-    if (body_length > 0 && janus_buffer_append(output, body, body_length) != 0) {
+    if (chunked_body) {
+        if (body_length > 0) {
+            char chunk_size[32];
+            int written = snprintf(chunk_size, sizeof(chunk_size), "%llx\r\n",
+                                   (unsigned long long)body_length);
+
+            if (written < 0 || (size_t)written >= sizeof(chunk_size) ||
+                janus_buffer_append(output, chunk_size, (size_t)written) != 0 ||
+                janus_buffer_append(output, body, body_length) != 0 ||
+                janus_buffer_append(output, "\r\n", 2) != 0) {
+                goto overflow;
+            }
+        }
+        if (janus_buffer_append(output, "0\r\n", 3) != 0) {
+            goto overflow;
+        }
+        for (header = trailers->head; header != NULL; header = header->next) {
+            if (janus_buffer_append(output, header->name, header->name_len) != 0 ||
+                janus_buffer_append(output, ": ", 2) != 0 ||
+                janus_buffer_append(output, header->value, header->value_len) != 0 ||
+                janus_buffer_append(output, "\r\n", 2) != 0) {
+                goto overflow;
+            }
+        }
+        if (janus_buffer_append(output, "\r\n", 2) != 0) {
+            goto overflow;
+        }
+    } else if (body_length > 0 && janus_buffer_append(output, body, body_length) != 0) {
         goto overflow;
     }
 
@@ -1420,9 +1557,9 @@ static bool janus_proxy_method_idempotent(const janus_http_request_t *request) {
 static int janus_http_proxy_request_impl(const janus_reverse_proxy_config_t *config,
                                          const janus_http_request_t *request,
                                          const unsigned char *body, size_t body_length,
-                                         const char *peer, janus_proxy_client_t *client,
-                                         janus_logger_t *logger, int *status_out,
-                                         bool *keep_alive_out, bool *started_out,
+                                         const janus_http_headers_t *trailers, const char *peer,
+                                         janus_proxy_client_t *client, janus_logger_t *logger,
+                                         int *status_out, bool *keep_alive_out, bool *started_out,
                                          janus_error_t *error) {
     const janus_upstream_config_t *upstream = NULL;
     janus_socket_t upstream_fd = JANUS_INVALID_SOCKET;
@@ -1431,6 +1568,9 @@ static int janus_http_proxy_request_impl(const janus_reverse_proxy_config_t *con
     janus_buffer_t outgoing;
     janus_buffer_t input;
     janus_proxy_response_meta_t meta;
+    janus_h2_client_response_t h2_response;
+    bool h2_response_initialized = false;
+    bool upstream_h2 = false;
     bool outgoing_initialized = false;
     bool input_initialized = false;
     bool no_body = false;
@@ -1482,22 +1622,63 @@ static int janus_http_proxy_request_impl(const janus_reverse_proxy_config_t *con
         janus_buffer_clear(&outgoing);
         janus_buffer_clear(&input);
         upstream = NULL;
+        upstream_h2 = false;
 
         result = janus_proxy_connect_upstreams(config, attempt_start, &upstream, &upstream_fd,
-                                               &upstream_tls, &from_pool, error);
+                                               &upstream_tls, &from_pool, &upstream_h2, error);
         if (result != 0) {
             break;
         }
         (void)from_pool;
 
-        result = janus_proxy_build_request(request, upstream, body, body_length, peer,
+        janus_io_init(&upstream_io, upstream_fd);
+        janus_io_set_tls(&upstream_io, upstream_tls);
+        if (upstream_h2) {
+            janus_h2_client_response_init(&h2_response, client->pool);
+            h2_response_initialized = true;
+            result = janus_h2_client_request(&upstream_io, request, "https", body, body_length,
+                                             trailers, client->pool, &h2_response, error);
+            if (result != 0) {
+                janus_proxy_health_record(upstream, false);
+                break;
+            }
+            janus_proxy_health_record(upstream, true);
+            memset(&meta, 0, sizeof(meta));
+            meta.status = h2_response.status;
+            meta.headers = h2_response.headers;
+            result = janus_proxy_begin_client_response(request, &meta, client, started_out, error);
+            if (result != 0) {
+                break;
+            }
+            no_body = request->method == JANUS_HTTP_METHOD_HEAD || meta.status == 204 ||
+                      meta.status == 304;
+            if (!no_body && janus_buffer_length(&h2_response.body) != 0) {
+                result =
+                    janus_proxy_client_write(client, janus_buffer_const_data(&h2_response.body),
+                                             janus_buffer_length(&h2_response.body), error);
+                if (result != 0) {
+                    break;
+                }
+            }
+            result = janus_proxy_client_add_trailers(client, &h2_response.trailers, error);
+            if (result == 0) {
+                result = janus_proxy_client_end(client, error);
+            }
+            if (result != 0) {
+                break;
+            }
+            *status_out = meta.status;
+            *keep_alive_out = false;
+            success = true;
+            result = 0;
+            break;
+        }
+
+        result = janus_proxy_build_request(request, upstream, body, body_length, trailers, peer,
                                            client->client_tls, &outgoing, error);
         if (result != 0) {
             break;
         }
-
-        janus_io_init(&upstream_io, upstream_fd);
-        janus_io_set_tls(&upstream_io, upstream_tls);
         result = janus_proxy_write_all(&upstream_io, janus_buffer_const_data(&outgoing),
                                        janus_buffer_length(&outgoing), error);
         if (result != 0) {
@@ -1585,6 +1766,9 @@ static int janus_http_proxy_request_impl(const janus_reverse_proxy_config_t *con
     }
 
 out:
+    if (h2_response_initialized) {
+        janus_h2_client_response_destroy(&h2_response);
+    }
 #if defined(JANUS_TLS)
     if (upstream_tls != NULL) {
         janus_tls_connection_destroy((janus_tls_connection_t *)upstream_tls);
@@ -1617,13 +1801,14 @@ int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
     client.output = client_output;
     client.pool = client_pool;
     client.client_tls = client_io != NULL && client_io->tls != NULL;
-    return janus_http_proxy_request_impl(config, request, body, body_length, peer, &client, logger,
-                                         status_out, keep_alive_out, started_out, error);
+    return janus_http_proxy_request_impl(config, request, body, body_length, NULL, peer, &client,
+                                         logger, status_out, keep_alive_out, started_out, error);
 }
 
 int janus_http_proxy_request_h2(const janus_reverse_proxy_config_t *config,
                                 const janus_http_request_t *request, const unsigned char *body,
-                                size_t body_length, const char *peer, janus_logger_t *logger,
+                                size_t body_length, const janus_http_headers_t *trailers,
+                                const char *peer, janus_logger_t *logger,
                                 janus_h2_response_t *client_response, int *status_out,
                                 bool *keep_alive_out, bool *started_out, janus_error_t *error) {
     janus_proxy_client_t client;
@@ -1637,8 +1822,9 @@ int janus_http_proxy_request_h2(const janus_reverse_proxy_config_t *config,
     client.output = client_response->output;
     client.pool = request->pool;
     client.client_tls = request->scheme_len == 5 && memcmp(request->scheme, "https", 5) == 0;
-    return janus_http_proxy_request_impl(config, request, body, body_length, peer, &client, logger,
-                                         status_out, keep_alive_out, started_out, error);
+    return janus_http_proxy_request_impl(config, request, body, body_length, trailers, peer,
+                                         &client, logger, status_out, keep_alive_out, started_out,
+                                         error);
 }
 static int janus_proxy_health_probe(const janus_upstream_config_t *upstream, const char *uri,
                                     size_t uri_len, uint32_t timeout_ms, janus_error_t *error) {

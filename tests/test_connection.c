@@ -335,6 +335,8 @@ typedef struct jt_mock_upstream {
     int close_first;
     int connections_served;
     int requests_served;
+    char request[8192];
+    size_t request_len;
 #if defined(_WIN32)
     HANDLE thread;
 #else
@@ -406,6 +408,10 @@ static void *jt_mock_upstream_thread(void *argument)
             bytes_read = 0;
             if (janus_io_read(&io, scratch, sizeof(scratch), &bytes_read) != 0 || bytes_read == 0) {
                 break;
+            }
+            if (mock->request_len + bytes_read <= sizeof(mock->request)) {
+                memcpy(mock->request + mock->request_len, scratch, bytes_read);
+                mock->request_len += bytes_read;
             }
             if (connection_index > 0 && mock->retry_response != NULL) {
                 current_response = mock->retry_response;
@@ -930,6 +936,7 @@ int test_connection_proxy_h2(void) {
     janus_h2_hpack_context_t *encoder = NULL;
     janus_h2_hpack_context_t *decoder = NULL;
     janus_h2_response_t h2_response;
+    janus_http_headers_t request_trailers;
     janus_buffer_t output;
     janus_error_t error;
     char address[64];
@@ -943,10 +950,15 @@ int test_connection_proxy_h2(void) {
     bool saw_status = false;
     bool saw_body = false;
 
+    static const char chunked_response[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                                           "5\r\nhello\r\n0\r\nX-Trailer: yes\r\n\r\n";
+
     JT_ASSERT_NOT_NULL(pool);
     memset(&mock, 0, sizeof(mock));
     mock.listener = JANUS_INVALID_SOCKET;
     mock.connections = 1;
+    mock.response = chunked_response;
+    mock.response_len = sizeof(chunked_response) - 1u;
     JT_ASSERT_EQ_I64(jt_connection_pair_open(&pair), 0);
     JT_ASSERT_EQ_I64(janus_net_listen("127.0.0.1", 0, 4, &mock.listener, &error), 0);
     JT_ASSERT_EQ_I64(janus_net_local_port(mock.listener, &upstream_port, &error), 0);
@@ -978,6 +990,8 @@ int test_connection_proxy_h2(void) {
     request.keep_alive = true;
     request.body_mode = JANUS_HTTP_BODY_CONTENT_LENGTH;
     request.content_length = 4;
+    janus_http_headers_init(&request_trailers, pool);
+    JT_ASSERT_EQ_I64(janus_http_headers_add(&request_trailers, "X-Req", 5, "ok", 2), 0);
 
     JT_ASSERT_EQ_I64(janus_h2_hpack_context_init(&encoder, 4096), 0);
     JT_ASSERT_EQ_I64(janus_h2_hpack_context_init(&decoder, 4096), 0);
@@ -985,8 +999,8 @@ int test_connection_proxy_h2(void) {
     JT_ASSERT_EQ_I64(janus_h2_response_init(&h2_response, encoder, &output, 1, 16384), 0);
     JT_ASSERT_EQ_I64(jt_mock_upstream_start(&mock), 0);
     JT_ASSERT_EQ_I64(janus_http_proxy_request_h2(&proxy, &request, (const unsigned char *)"body", 4,
-                                                 NULL, NULL, &h2_response, &status, &keep_alive,
-                                                 &started, &error),
+                                                 &request_trailers, NULL, NULL, &h2_response,
+                                                 &status, &keep_alive, &started, &error),
                      0);
     JT_ASSERT_EQ_I64(status, 200);
     JT_ASSERT(started);
@@ -1000,7 +1014,7 @@ int test_connection_proxy_h2(void) {
                              data + offset, janus_buffer_length(&output) - offset, 16384, &header),
                          0);
         JT_ASSERT(janus_buffer_length(&output) - offset >= (size_t)header.length + 9u);
-        if (header.type == JANUS_H2_FRAME_HEADERS) {
+        if (header.type == JANUS_H2_FRAME_HEADERS && !saw_status) {
             janus_h2_header_field_t fields[8];
 
             JT_ASSERT_EQ_I64(janus_h2_hpack_decode_context(decoder, data + offset + 9u,
@@ -1011,13 +1025,24 @@ int test_connection_proxy_h2(void) {
             JT_ASSERT(memcmp(fields[0].value, "200", 3) == 0);
             saw_status = true;
         } else if (header.type == JANUS_H2_FRAME_DATA) {
-            if (header.length == 11) {
-                JT_ASSERT(memcmp(data + offset + 9u, "upstream ok", 11) == 0);
+            if (header.length == 5) {
+                JT_ASSERT(memcmp(data + offset + 9u, "hello", 5) == 0);
                 saw_body = true;
             } else {
                 JT_ASSERT_EQ_U64(header.length, 0);
                 JT_ASSERT((header.flags & JANUS_H2_FLAG_END_STREAM) != 0);
             }
+        } else if (header.type == JANUS_H2_FRAME_HEADERS &&
+                   (header.flags & JANUS_H2_FLAG_END_STREAM) != 0) {
+            janus_h2_header_field_t fields[4];
+
+            JT_ASSERT_EQ_I64(janus_h2_hpack_decode_context(decoder, data + offset + 9u,
+                                                           header.length, fields, 4, &count,
+                                                           &consumed, 65536),
+                             0);
+            JT_ASSERT_EQ_U64(count, 1);
+            JT_ASSERT_EQ_U64(fields[0].name_len, 9);
+            JT_ASSERT(memcmp(fields[0].name, "x-trailer", 9) == 0);
         }
         offset += header.length + 9u;
     }
@@ -1025,6 +1050,11 @@ int test_connection_proxy_h2(void) {
     JT_ASSERT(saw_body);
 
     jt_mock_upstream_join(&mock);
+    JT_ASSERT(mock.request_len < sizeof(mock.request));
+    mock.request[mock.request_len] = '\0';
+    JT_ASSERT(strstr(mock.request, "Transfer-Encoding: chunked") != NULL);
+    JT_ASSERT(strstr(mock.request, "4\r\nbody\r\n0\r\n") != NULL);
+    JT_ASSERT(strstr(mock.request, "X-Req: ok\r\n") != NULL);
     janus_net_close(mock.listener);
     jt_connection_pair_close(&pair);
     janus_h2_response_destroy(&h2_response);

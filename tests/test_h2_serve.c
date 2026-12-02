@@ -17,6 +17,8 @@
 typedef struct jt_h2_serve_server {
     janus_socket_t fd;
     const janus_router_t *router;
+    const unsigned char *prefix;
+    size_t prefix_len;
     int result;
 } jt_h2_serve_server_t;
 
@@ -27,7 +29,8 @@ static int jt_h2_serve_main(void *argument) {
 
     janus_io_init(&io, server->fd);
     janus_error_clear(&error);
-    server->result = janus_h2_serve(server->router, &io, "test", NULL, NULL, &error);
+    server->result = janus_h2_serve_prefix(server->router, &io, "test", NULL, NULL, server->prefix,
+                                           server->prefix_len, &error);
     return 0;
 }
 
@@ -136,11 +139,15 @@ int test_h2_serve_respond(void) {
 
     server.fd = server_fd;
     server.router = router;
+    server.prefix = janus_buffer_const_data(&request);
+    server.prefix_len = 10;
     JT_H2_SERVE_CHECK(janus_thread_create(&thread, jt_h2_serve_main, &server) == 0);
     thread_started = true;
 
-    JT_H2_SERVE_CHECK(janus_io_write(&(janus_io_t){.fd = client}, janus_buffer_const_data(&request),
-                                     janus_buffer_length(&request), &consumed) == 0);
+    JT_H2_SERVE_CHECK(janus_io_write(&(janus_io_t){.fd = client},
+                                     janus_buffer_const_data(&request) + server.prefix_len,
+                                     janus_buffer_length(&request) - server.prefix_len,
+                                     &consumed) == 0);
     while (!done) {
         unsigned char scratch[4096];
         size_t bytes_read = 0;

@@ -480,6 +480,7 @@ int janus_h2_connection_feed(janus_h2_connection_t *connection, const unsigned c
     if (connection->state == JANUS_H2_CONN_PREFACE) {
         const unsigned char *preface = janus_buffer_const_data(&connection->input);
         size_t available = janus_buffer_length(&connection->input);
+        size_t matched = 0;
         size_t index;
 
         for (index = 0; index < available && connection->preface_offset < JANUS_H2_PREFACE_LEN;
@@ -490,12 +491,13 @@ int janus_h2_connection_feed(janus_h2_connection_t *connection, const unsigned c
                 return -EINVAL;
             }
             connection->preface_offset++;
+            matched++;
         }
         if (connection->preface_offset < JANUS_H2_PREFACE_LEN) {
             janus_buffer_consume(&connection->input, available);
             return 0;
         }
-        janus_buffer_consume(&connection->input, JANUS_H2_PREFACE_LEN);
+        janus_buffer_consume(&connection->input, matched);
         connection->state = JANUS_H2_CONN_SETTINGS;
         result = janus_h2_connection_send_settings(connection, output, error);
         if (result != 0) {

@@ -404,9 +404,12 @@ static int janus_http_conn_handle_request(janus_http_connection_t *connection,
     }
 }
 
-int janus_http_connection_serve(const janus_server_config_t *server, const janus_router_t *router,
-                                janus_io_t *io, const char *peer, janus_logger_t *logger,
-                                const janus_http_limits_t *limits, janus_error_t *error) {
+int janus_http_connection_serve_prefix(const janus_server_config_t *server,
+                                       const janus_router_t *router, janus_io_t *io,
+                                       const char *peer, janus_logger_t *logger,
+                                       const janus_http_limits_t *limits,
+                                       const unsigned char *prefix, size_t prefix_length,
+                                       janus_error_t *error) {
     janus_http_connection_t connection;
     janus_error_t local_error;
     int result = 0;
@@ -456,6 +459,18 @@ int janus_http_connection_serve(const janus_server_config_t *server, const janus
         return -ENOMEM;
     }
 
+    if (prefix_length != 0) {
+        if (prefix == NULL || janus_buffer_append(&connection.input, prefix, prefix_length) != 0) {
+            JANUS_ERROR_SET(error, -ENOMEM, "out of memory buffering connection prefix");
+            janus_buffer_free(&connection.request_body);
+            janus_buffer_free(&connection.output);
+            janus_buffer_free(&connection.input);
+            janus_http_parser_destroy(&connection.parser);
+            janus_pool_destroy(connection.pool);
+            return -ENOMEM;
+        }
+    }
+
     for (;;) {
         int keep_alive = janus_http_conn_handle_request(&connection, error);
 
@@ -475,4 +490,10 @@ int janus_http_connection_serve(const janus_server_config_t *server, const janus
     janus_http_parser_destroy(&connection.parser);
     janus_pool_destroy(connection.pool);
     return result;
+}
+int janus_http_connection_serve(const janus_server_config_t *server, const janus_router_t *router,
+                                janus_io_t *io, const char *peer, janus_logger_t *logger,
+                                const janus_http_limits_t *limits, janus_error_t *error) {
+    return janus_http_connection_serve_prefix(server, router, io, peer, logger, limits, NULL, 0,
+                                              error);
 }
