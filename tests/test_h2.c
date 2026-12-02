@@ -155,6 +155,7 @@ int test_h2_hpack_limits(void) {
     static const unsigned char first_entry[] = {0x40, 0x03, 'x', '-', 'a', 0x01, '1'};
     static const unsigned char second_entry[] = {0x40, 0x03, 'x', '-', 'b', 0x01, '2'};
     static const unsigned char old_dynamic[] = {0xbf};
+    static const unsigned char oversized_update[] = {0x3f, 0x45};
     janus_h2_hpack_context_t *context = NULL;
     janus_h2_header_field_t fields[8];
     size_t count = 0;
@@ -173,6 +174,10 @@ int test_h2_hpack_limits(void) {
                      0);
     JT_ASSERT_EQ_I64(janus_h2_hpack_decode_context(context, old_dynamic, sizeof(old_dynamic),
                                                    fields, 8, &count, &consumed, 4096),
+                     -EINVAL);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_decode_context(context, oversized_update,
+                                                   sizeof(oversized_update), fields, 8, &count,
+                                                   &consumed, 4096),
                      -EINVAL);
     janus_h2_hpack_context_destroy(context);
     return 0;
@@ -251,5 +256,104 @@ int test_h2_settings(void) {
 
     JT_ASSERT_EQ_I64(janus_h2_settings_parse(bad_frame, sizeof(bad_frame), &parsed), -EINVAL);
     JT_ASSERT_EQ_I64(janus_h2_settings_parse(payload, sizeof(payload) - 1u, &parsed), -EINVAL);
+    return 0;
+}
+
+int test_h2_preface_and_frames(void) {
+    janus_h2_frame_header_t header;
+    size_t offset = 0;
+    bool complete = false;
+    unsigned char window[4] = {0, 0, 0, 1};
+    unsigned char zero_window[4] = {0, 0, 0, 0};
+    unsigned char padding[2] = {0x01, 0x00};
+
+    JT_ASSERT_EQ_I64(janus_h2_preface_feed(&offset, (const unsigned char *)"PRI * ", 6, &complete),
+                     0);
+    JT_ASSERT(!complete);
+    JT_ASSERT_EQ_I64(janus_h2_preface_feed(&offset,
+                                           (const unsigned char *)"HTTP/2.0\r\n\r\nSM\r\n\r\n", 18,
+                                           &complete),
+                     0);
+    JT_ASSERT(complete);
+    JT_ASSERT_EQ_U64(offset, JANUS_H2_PREFACE_LEN);
+
+    offset = 0;
+    JT_ASSERT_EQ_I64(janus_h2_preface_feed(&offset, (const unsigned char *)"PRI X", 5, &complete),
+                     -EINVAL);
+
+    header.length = 0;
+    header.type = JANUS_H2_FRAME_DATA;
+    header.flags = 0;
+    header.stream_id = 0;
+    JT_ASSERT_EQ_I64(janus_h2_frame_validate(&header, NULL, 0), -EINVAL);
+    header.stream_id = 1;
+    JT_ASSERT_EQ_I64(janus_h2_frame_validate(&header, NULL, 0), 0);
+
+    header.type = JANUS_H2_FRAME_SETTINGS;
+    header.stream_id = 0;
+    header.flags = JANUS_H2_FLAG_ACK;
+    header.length = 0;
+    JT_ASSERT_EQ_I64(janus_h2_frame_validate(&header, NULL, 0), 0);
+    header.length = 1;
+    JT_ASSERT_EQ_I64(janus_h2_frame_validate(&header, window, 1), -EINVAL);
+
+    header.type = JANUS_H2_FRAME_WINDOW_UPDATE;
+    header.flags = 0;
+    header.stream_id = 0;
+    header.length = 4;
+    JT_ASSERT_EQ_I64(janus_h2_frame_validate(&header, zero_window, 4), -EINVAL);
+    JT_ASSERT_EQ_I64(janus_h2_frame_validate(&header, window, 4), 0);
+
+    header.type = JANUS_H2_FRAME_HEADERS;
+    header.flags = JANUS_H2_FLAG_PADDED;
+    header.stream_id = 1;
+    header.length = 2;
+    padding[0] = 1;
+    JT_ASSERT_EQ_I64(janus_h2_frame_validate(&header, padding, 2), 0);
+    padding[0] = 2;
+    JT_ASSERT_EQ_I64(janus_h2_frame_validate(&header, padding, 2), -EINVAL);
+    return 0;
+}
+
+int test_h2_error_frames(void) {
+    janus_buffer_t output;
+    janus_h2_frame_header_t header;
+    const unsigned char *debug = NULL;
+    size_t debug_len = 0;
+    uint32_t last_stream_id = 0;
+    uint32_t error_code = 0;
+
+    JT_ASSERT_EQ_I64(janus_buffer_init(&output, 64), 0);
+    JT_ASSERT_EQ_I64(janus_h2_goaway_encode(&output, 123, JANUS_H2_ERROR_PROTOCOL_ERROR, "x", 1),
+                     0);
+    JT_ASSERT_EQ_I64(janus_h2_frame_header_parse(janus_buffer_const_data(&output),
+                                                 janus_buffer_length(&output), 16384, &header),
+                     0);
+    JT_ASSERT_EQ_I64(header.type, JANUS_H2_FRAME_GOAWAY);
+    JT_ASSERT_EQ_U64(header.stream_id, 0);
+    JT_ASSERT_EQ_U64(header.length, 9);
+    JT_ASSERT_EQ_I64(janus_h2_goaway_parse(janus_buffer_const_data(&output) + 9u, header.length,
+                                           &last_stream_id, &error_code, &debug, &debug_len),
+                     0);
+    JT_ASSERT_EQ_U64(last_stream_id, 123);
+    JT_ASSERT_EQ_U64(error_code, JANUS_H2_ERROR_PROTOCOL_ERROR);
+    JT_ASSERT_EQ_U64(debug_len, 1);
+    JT_ASSERT(memcmp(debug, "x", 1) == 0);
+
+    janus_buffer_clear(&output);
+    JT_ASSERT_EQ_I64(janus_h2_rst_stream_encode(&output, 5, JANUS_H2_ERROR_CANCEL), 0);
+    JT_ASSERT_EQ_I64(janus_h2_frame_header_parse(janus_buffer_const_data(&output),
+                                                 janus_buffer_length(&output), 16384, &header),
+                     0);
+    JT_ASSERT_EQ_I64(header.type, JANUS_H2_FRAME_RST_STREAM);
+    JT_ASSERT_EQ_U64(header.stream_id, 5);
+    JT_ASSERT_EQ_U64(header.length, 4);
+    JT_ASSERT_EQ_U64(((uint32_t)janus_buffer_const_data(&output)[9] << 24) |
+                         ((uint32_t)janus_buffer_const_data(&output)[10] << 16) |
+                         ((uint32_t)janus_buffer_const_data(&output)[11] << 8) |
+                         (uint32_t)janus_buffer_const_data(&output)[12],
+                     JANUS_H2_ERROR_CANCEL);
+    JT_ASSERT_EQ_I64(janus_h2_rst_stream_encode(&output, 0, JANUS_H2_ERROR_CANCEL), -EINVAL);
+    janus_buffer_free(&output);
     return 0;
 }

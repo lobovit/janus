@@ -89,6 +89,17 @@ int test_h2_hpack_rfc7541(void);
 int test_h2_hpack_limits(void);
 int test_h2_hpack_encode_context(void);
 int test_h2_settings(void);
+int test_h2_preface_and_frames(void);
+int test_h2_error_frames(void);
+int test_h2_connection_settings(void);
+int test_h2_connection_errors(void);
+int test_h2_connection_dispatch(void);
+int test_h2_connection_goaway_on_error(void);
+int test_h2_connection_stream_continuation(void);
+int test_h2_connection_refused_stream_limit(void);
+int test_h2_request_from_headers(void);
+int test_h2_request_rejects_invalid_headers(void);
+int test_h2_request_pseudo_header_rules(void);
 
 #if defined(JANUS_TLS)
 int test_tls_handshake(void);

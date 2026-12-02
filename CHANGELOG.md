@@ -34,8 +34,15 @@ pre-1.0 convention that breaking changes bump the minor version.
   pooled TLS sessions.
 - Admin `/metrics` and `/healthz` endpoints with request, connection, byte and
   upstream-error counters.
-- HTTP/2 foundation: frame-header codec, HPACK static/dynamic tables and
-  Huffman encoding/decoding, RFC 7541 vectors, SETTINGS parsing/encoding and
-  an HPACK fuzz target. No ALPN, h2c, multiplexing or connection wiring yet.
+- HTTP/2 foundation: frame-header codec, incremental preface validation, frame
+  payload validation, HPACK static/dynamic tables and Huffman encoding/decoding,
+  RFC 7541 vectors, bounded dynamic table resizing, SETTINGS parsing/encoding,
+  connection preface/SETTINGS
+  exchange, pluggable stream-frame dispatch, HTTP/2 request-header translation
+  with RFC 9113 pseudo-header/value validation, Cookie joining, Host fallback
+  when :authority is absent, HTTP/2 error codes plus GOAWAY/RST_STREAM encoding,
+  stream state tracking, CONTINUATION sequencing, a refused-stream flood cap,
+  TLS ALPN negotiation and an HPACK fuzz target. No h2c, flow control, request
+  dispatch or listener wiring yet.
 - Linux and Windows CI, ASan/UBSan coverage, clang-tidy/static analysis and
   libFuzzer smoke targets.

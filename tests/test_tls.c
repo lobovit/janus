@@ -18,12 +18,19 @@ static int jt_tls_server_main(void *argument) {
     jt_tls_server_t *server = (jt_tls_server_t *)argument;
     janus_tls_connection_t *connection = NULL;
     janus_error_t error;
+    const char *alpn = NULL;
+    size_t alpn_length = 0;
     char buffer[4];
     size_t length = 0;
 
     janus_error_clear(&error);
     server->result = 1;
     if (janus_tls_accept(server->context, server->fd, &connection, &error) != 0) {
+        return 1;
+    }
+    if (janus_tls_connection_selected_alpn(connection, &alpn, &alpn_length) != 0 ||
+        alpn_length != 2 || memcmp(alpn, "h2", 2) != 0) {
+        janus_tls_connection_destroy(connection);
         return 1;
     }
     if (janus_tls_read(connection, buffer, sizeof(buffer), &length) != 0 ||
@@ -53,6 +60,10 @@ int test_tls_handshake(void) {
     uint16_t port = 0;
     char peer[64];
     char buffer[4];
+    const char *alpn = NULL;
+    size_t alpn_length = 0;
+    static const char *const server_alpn[] = {"h2", "http/1.1"};
+    static const char *const client_alpn[] = {"http/1.1", "h2"};
     size_t length = 0;
     bool thread_started = false;
     int result = 1;
@@ -75,6 +86,7 @@ int test_tls_handshake(void) {
     JT_TLS_CHECK(janus_tls_context_create("tests/fixtures/tls/test-cert.pem",
                                           "tests/fixtures/tls/test-key.pem", &context,
                                           &error) == 0);
+    JT_TLS_CHECK(janus_tls_context_set_alpn(context, server_alpn, 2, &error) == 0);
     JT_TLS_CHECK(janus_net_connect("127.0.0.1", port, false, &client, &error) == 0);
     JT_TLS_CHECK(janus_net_accept(listener, &server_fd, peer, sizeof(peer), &error) == 0);
     (void)janus_net_set_recv_timeout(client, 5000);
@@ -88,8 +100,11 @@ int test_tls_handshake(void) {
     thread_started = true;
 
     JT_TLS_CHECK(janus_tls_client_context_create(false, &client_context, &error) == 0);
+    JT_TLS_CHECK(janus_tls_client_context_set_alpn(client_context, client_alpn, 2, &error) == 0);
     JT_TLS_CHECK(janus_tls_client_connect(client_context, client, "localhost", &client_connection,
                                           &error) == 0);
+    JT_TLS_CHECK(janus_tls_connection_selected_alpn(client_connection, &alpn, &alpn_length) == 0);
+    JT_TLS_CHECK(alpn_length == 2 && memcmp(alpn, "h2", 2) == 0);
     JT_TLS_CHECK(janus_tls_write(client_connection, "ping", 4, &length) == 0);
     JT_TLS_CHECK(length == 4);
     JT_TLS_CHECK(janus_tls_read(client_connection, buffer, 4, &length) == 0);

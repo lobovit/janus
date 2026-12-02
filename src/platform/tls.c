@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,10 +19,14 @@
 
 struct janus_tls_context {
     SSL_CTX *ctx;
+    unsigned char *alpn;
+    size_t alpn_len;
 };
 
 struct janus_tls_client_context {
     SSL_CTX *ctx;
+    unsigned char *alpn;
+    size_t alpn_len;
 };
 
 struct janus_tls_connection {
@@ -61,6 +66,72 @@ static int janus_tls_status_error(SSL *ssl, int result, janus_error_t *error, co
             janus_tls_set_ssl_error(error, -EIO, prefix);
             return -EIO;
     }
+}
+
+static int janus_tls_alpn_wire(const char *const *protocols, size_t count, unsigned char **out,
+                               size_t *out_len, janus_error_t *error) {
+    unsigned char *wire;
+    size_t total = 0;
+    size_t index;
+    size_t offset = 0;
+
+    if ((count != 0 && protocols == NULL) || out == NULL || out_len == NULL) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid ALPN protocol list");
+        return -EINVAL;
+    }
+    *out = NULL;
+    *out_len = 0;
+    for (index = 0; index < count; index++) {
+        size_t length;
+
+        if (protocols[index] == NULL) {
+            JANUS_ERROR_SET(error, -EINVAL, "invalid ALPN protocol");
+            return -EINVAL;
+        }
+        length = strlen(protocols[index]);
+        if (length == 0 || length > 255 || total > SIZE_MAX - length - 1u) {
+            JANUS_ERROR_SET(error, -EINVAL, "invalid ALPN protocol length");
+            return -EINVAL;
+        }
+        total += length + 1u;
+    }
+    if (total == 0) {
+        return 0;
+    }
+    wire = (unsigned char *)malloc(total);
+    if (wire == NULL) {
+        JANUS_ERROR_SET(error, -ENOMEM, "out of memory encoding ALPN protocols");
+        return -ENOMEM;
+    }
+    for (index = 0; index < count; index++) {
+        size_t length = strlen(protocols[index]);
+
+        wire[offset++] = (unsigned char)length;
+        memcpy(wire + offset, protocols[index], length);
+        offset += length;
+    }
+    *out = wire;
+    *out_len = total;
+    return 0;
+}
+
+static int janus_tls_alpn_select(SSL *ssl, const unsigned char **out, unsigned char *outlen,
+                                 const unsigned char *in, unsigned int inlen, void *argument) {
+    janus_tls_context_t *context = (janus_tls_context_t *)argument;
+    unsigned char *selected = NULL;
+    int result;
+
+    (void)ssl;
+    if (context == NULL || context->alpn == NULL || context->alpn_len == 0) {
+        return SSL_TLSEXT_ERR_NOACK;
+    }
+    result = SSL_select_next_proto(&selected, outlen, context->alpn,
+                                   (unsigned int)context->alpn_len, in, inlen);
+    if (result != OPENSSL_NPN_NEGOTIATED) {
+        return SSL_TLSEXT_ERR_NOACK;
+    }
+    *out = selected;
+    return SSL_TLSEXT_ERR_OK;
 }
 
 int janus_tls_context_create(const char *cert_path, const char *key_path, janus_tls_context_t **out,
@@ -116,11 +187,37 @@ int janus_tls_context_create(const char *cert_path, const char *key_path, janus_
     return 0;
 }
 
+int janus_tls_context_set_alpn(janus_tls_context_t *context, const char *const *protocols,
+                               size_t count, janus_error_t *error) {
+    unsigned char *wire = NULL;
+    size_t wire_len = 0;
+    int result;
+
+    if (context == NULL || context->ctx == NULL) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid TLS context");
+        return -EINVAL;
+    }
+    result = janus_tls_alpn_wire(protocols, count, &wire, &wire_len, error);
+    if (result != 0) {
+        return result;
+    }
+    free(context->alpn);
+    context->alpn = wire;
+    context->alpn_len = wire_len;
+    if (wire == NULL) {
+        SSL_CTX_set_alpn_select_cb(context->ctx, NULL, NULL);
+    } else {
+        SSL_CTX_set_alpn_select_cb(context->ctx, janus_tls_alpn_select, context);
+    }
+    return 0;
+}
+
 void janus_tls_context_destroy(janus_tls_context_t *context) {
     if (context == NULL) {
         return;
     }
     SSL_CTX_free(context->ctx);
+    free(context->alpn);
     free(context);
 }
 
@@ -205,11 +302,40 @@ int janus_tls_client_context_create(bool verify, janus_tls_client_context_t **ou
     return 0;
 }
 
+int janus_tls_client_context_set_alpn(janus_tls_client_context_t *context,
+                                      const char *const *protocols, size_t count,
+                                      janus_error_t *error) {
+    unsigned char *wire = NULL;
+    size_t wire_len = 0;
+    int result;
+
+    if (context == NULL || context->ctx == NULL) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid TLS client context");
+        return -EINVAL;
+    }
+    result = janus_tls_alpn_wire(protocols, count, &wire, &wire_len, error);
+    if (result != 0) {
+        return result;
+    }
+    free(context->alpn);
+    context->alpn = wire;
+    context->alpn_len = wire_len;
+    if (wire != NULL && SSL_CTX_set_alpn_protos(context->ctx, wire, (unsigned int)wire_len) != 0) {
+        janus_tls_set_ssl_error(error, -EIO, "failed to configure client ALPN");
+        free(context->alpn);
+        context->alpn = NULL;
+        context->alpn_len = 0;
+        return -EIO;
+    }
+    return 0;
+}
+
 void janus_tls_client_context_destroy(janus_tls_client_context_t *context) {
     if (context == NULL) {
         return;
     }
     SSL_CTX_free(context->ctx);
+    free(context->alpn);
     free(context);
 }
 
@@ -284,6 +410,23 @@ void janus_tls_connection_destroy(janus_tls_connection_t *connection) {
         SSL_free(connection->ssl);
     }
     free(connection);
+}
+
+int janus_tls_connection_selected_alpn(janus_tls_connection_t *connection, const char **protocol,
+                                       size_t *length) {
+    const unsigned char *selected = NULL;
+    unsigned int selected_len = 0;
+
+    if (connection == NULL || connection->ssl == NULL || protocol == NULL || length == NULL) {
+        return -EINVAL;
+    }
+    SSL_get0_alpn_selected(connection->ssl, &selected, &selected_len);
+    if (selected == NULL || selected_len == 0) {
+        return -ENOENT;
+    }
+    *protocol = (const char *)selected;
+    *length = selected_len;
+    return 0;
 }
 
 int janus_tls_read(janus_tls_connection_t *connection, void *buffer, size_t length,

@@ -92,6 +92,7 @@ typedef struct janus_h2_hpack_dynamic_entry {
 } janus_h2_hpack_dynamic_entry_t;
 
 struct janus_h2_hpack_context {
+    size_t max_allowed_size;
     size_t max_size;
     size_t size;
     size_t count;
@@ -189,11 +190,15 @@ janus_h2_hpack_dynamic_get(const janus_h2_hpack_context_t *context, uint64_t ind
     return &context->entries[index];
 }
 
-static void janus_h2_hpack_dynamic_resize(janus_h2_hpack_context_t *context, size_t max_size) {
+static int janus_h2_hpack_dynamic_resize(janus_h2_hpack_context_t *context, size_t max_size) {
+    if (max_size > context->max_allowed_size) {
+        return -EINVAL;
+    }
     context->max_size = max_size;
     while (context->count > 0 && context->size > context->max_size) {
         janus_h2_hpack_dynamic_evict_one(context);
     }
+    return 0;
 }
 
 int janus_h2_hpack_context_init(janus_h2_hpack_context_t **out, size_t max_size) {
@@ -207,7 +212,8 @@ int janus_h2_hpack_context_init(janus_h2_hpack_context_t **out, size_t max_size)
     if (context == NULL) {
         return -ENOMEM;
     }
-    context->max_size = max_size != 0 ? max_size : 4096u;
+    context->max_allowed_size = max_size != 0 ? max_size : 4096u;
+    context->max_size = context->max_allowed_size;
     *out = context;
     return 0;
 }
@@ -279,6 +285,23 @@ bool janus_h2_preface_matches(const unsigned char *data, size_t length) {
            memcmp(data, JANUS_H2_PREFACE, JANUS_H2_PREFACE_LEN) == 0;
 }
 
+int janus_h2_preface_feed(size_t *offset, const unsigned char *data, size_t length,
+                          bool *complete) {
+    size_t index;
+
+    if (offset == NULL || complete == NULL || (length != 0 && data == NULL) ||
+        *offset > JANUS_H2_PREFACE_LEN) {
+        return -EINVAL;
+    }
+    for (index = 0; index < length && *offset < JANUS_H2_PREFACE_LEN; index++) {
+        if (data[index] != (unsigned char)JANUS_H2_PREFACE[*offset]) {
+            return -EINVAL;
+        }
+        (*offset)++;
+    }
+    *complete = *offset == JANUS_H2_PREFACE_LEN;
+    return 0;
+}
 int janus_h2_frame_header_parse(const unsigned char *data, size_t length, uint32_t max_frame_size,
                                 janus_h2_frame_header_t *out) {
     if (data == NULL || out == NULL || length < 9u) {
@@ -447,6 +470,154 @@ int janus_h2_settings_encode(const janus_h2_settings_t *settings, janus_buffer_t
 #undef JANUS_H2_SETTINGS_WRITE
     return 0;
 }
+static uint32_t janus_h2_read_u32(const unsigned char *data) {
+    return ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) | ((uint32_t)data[2] << 8) |
+           (uint32_t)data[3];
+}
+
+int janus_h2_frame_validate(const janus_h2_frame_header_t *header, const unsigned char *payload,
+                            size_t length) {
+    size_t padding = 0;
+    size_t required;
+
+    if (header == NULL || header->length != length || (length != 0 && payload == NULL)) {
+        return -EINVAL;
+    }
+    if ((header->flags & JANUS_H2_FLAG_PADDED) != 0) {
+        if (length < 1u || payload[0] >= length) {
+            return -EINVAL;
+        }
+        padding = (size_t)payload[0] + 1u;
+    }
+
+    switch (header->type) {
+        case JANUS_H2_FRAME_DATA:
+            return header->stream_id != 0 ? 0 : -EINVAL;
+        case JANUS_H2_FRAME_HEADERS:
+            if (header->stream_id == 0) {
+                return -EINVAL;
+            }
+            required = padding;
+            if ((header->flags & JANUS_H2_FLAG_PRIORITY) != 0) {
+                required += 5u;
+            }
+            return required <= length ? 0 : -EINVAL;
+        case JANUS_H2_FRAME_PRIORITY:
+            if (header->stream_id == 0 || length != 5u) {
+                return -EINVAL;
+            }
+            if ((janus_h2_read_u32(payload) & 0x7fffffffu) == header->stream_id) {
+                return -EINVAL;
+            }
+            return 0;
+        case JANUS_H2_FRAME_RST_STREAM:
+            return header->stream_id != 0 && length == 4u ? 0 : -EINVAL;
+        case JANUS_H2_FRAME_SETTINGS:
+            if (header->stream_id != 0) {
+                return -EINVAL;
+            }
+            if ((header->flags & JANUS_H2_FLAG_ACK) != 0) {
+                return length == 0 ? 0 : -EINVAL;
+            }
+            return length % JANUS_H2_SETTINGS_ENTRY_SIZE == 0 ? 0 : -EINVAL;
+        case JANUS_H2_FRAME_PUSH_PROMISE:
+            return -EINVAL;
+        case JANUS_H2_FRAME_PING:
+            return header->stream_id == 0 && length == 8u ? 0 : -EINVAL;
+        case JANUS_H2_FRAME_GOAWAY:
+            return header->stream_id == 0 && length >= 8u ? 0 : -EINVAL;
+        case JANUS_H2_FRAME_WINDOW_UPDATE:
+            return length == 4u && (janus_h2_read_u32(payload) & 0x7fffffffu) != 0 ? 0 : -EINVAL;
+        case JANUS_H2_FRAME_CONTINUATION:
+            return header->stream_id != 0 ? 0 : -EINVAL;
+        default:
+            return 0;
+    }
+}
+
+static void janus_h2_write_u32(unsigned char *data, uint32_t value) {
+    data[0] = (unsigned char)(value >> 24);
+    data[1] = (unsigned char)(value >> 16);
+    data[2] = (unsigned char)(value >> 8);
+    data[3] = (unsigned char)value;
+}
+
+static int janus_h2_append_frame(janus_buffer_t *output, uint8_t type, uint8_t flags,
+                                 uint32_t stream_id, const unsigned char *payload, size_t length) {
+    janus_h2_frame_header_t header;
+    unsigned char encoded[9];
+    int result;
+
+    if (output == NULL || (length != 0 && payload == NULL) || length > 0xffffffu) {
+        return -EINVAL;
+    }
+    header.length = (uint32_t)length;
+    header.type = type;
+    header.flags = flags;
+    header.stream_id = stream_id;
+    result = janus_h2_frame_header_encode(&header, encoded);
+    if (result != 0) {
+        return result;
+    }
+    result = janus_buffer_append(output, encoded, sizeof(encoded));
+    if (result == 0 && length != 0) {
+        result = janus_buffer_append(output, payload, length);
+    }
+    return result;
+}
+
+int janus_h2_goaway_encode(janus_buffer_t *output, uint32_t last_stream_id, uint32_t error_code,
+                           const char *debug, size_t debug_len) {
+    unsigned char payload[8];
+    janus_buffer_t frame;
+    int result;
+
+    if (output == NULL || last_stream_id > 0x7fffffffu || debug_len > 0xffffffu - 8u ||
+        (debug_len != 0 && debug == NULL)) {
+        return -EINVAL;
+    }
+    if (janus_buffer_init(&frame, debug_len + 8u) != 0) {
+        return -ENOMEM;
+    }
+    janus_h2_write_u32(payload, last_stream_id);
+    janus_h2_write_u32(payload + 4, error_code);
+    result = janus_buffer_append(&frame, payload, sizeof(payload));
+    if (result == 0 && debug_len != 0) {
+        result = janus_buffer_append(&frame, debug, debug_len);
+    }
+    if (result == 0) {
+        result =
+            janus_h2_append_frame(output, JANUS_H2_FRAME_GOAWAY, 0, 0,
+                                  janus_buffer_const_data(&frame), janus_buffer_length(&frame));
+    }
+    janus_buffer_free(&frame);
+    return result;
+}
+
+int janus_h2_goaway_parse(const unsigned char *payload, size_t length, uint32_t *last_stream_id,
+                          uint32_t *error_code, const unsigned char **debug, size_t *debug_len) {
+    if (payload == NULL || length < 8u || last_stream_id == NULL || error_code == NULL ||
+        debug == NULL || debug_len == NULL) {
+        return -EINVAL;
+    }
+    *last_stream_id = janus_h2_read_u32(payload) & 0x7fffffffu;
+    *error_code = janus_h2_read_u32(payload + 4);
+    *debug = payload + 8;
+    *debug_len = length - 8u;
+    return 0;
+}
+
+int janus_h2_rst_stream_encode(janus_buffer_t *output, uint32_t stream_id, uint32_t error_code) {
+    unsigned char payload[4];
+
+    if (output == NULL || stream_id == 0 || stream_id > 0x7fffffffu) {
+        return -EINVAL;
+    }
+    janus_h2_write_u32(payload, error_code);
+    return janus_h2_append_frame(output, JANUS_H2_FRAME_RST_STREAM, 0, stream_id, payload,
+                                 sizeof(payload));
+}
+
 static int janus_h2_hpack_decode_int(const unsigned char *data, size_t length, size_t *position,
                                      unsigned prefix_bits, uint64_t *out) {
     uint8_t first;
@@ -586,7 +757,10 @@ int janus_h2_hpack_decode_context(janus_h2_hpack_context_t *context, const unsig
             if (result != 0) {
                 break;
             }
-            janus_h2_hpack_dynamic_resize(context, (size_t)max_size);
+            result = janus_h2_hpack_dynamic_resize(context, (size_t)max_size);
+            if (result != 0) {
+                break;
+            }
             continue;
         } else {
             result = -ENOTSUP;
@@ -652,7 +826,7 @@ int janus_h2_hpack_decode(const unsigned char *data, size_t length, janus_h2_hea
                           size_t capacity, size_t *count, size_t *consumed,
                           size_t max_header_list) {
     janus_h2_hpack_context_t *context = NULL;
-    int result = janus_h2_hpack_context_init(&context, max_header_list);
+    int result = janus_h2_hpack_context_init(&context, 4096);
     if (result != 0) {
         return result;
     }

@@ -77,6 +77,17 @@ int main(void) {
         {"h2: hpack limits", test_h2_hpack_limits},
         {"h2: hpack context encode", test_h2_hpack_encode_context},
         {"h2: settings", test_h2_settings},
+        {"h2: preface and frame validation", test_h2_preface_and_frames},
+        {"h2: error frames", test_h2_error_frames},
+        {"h2: connection settings", test_h2_connection_settings},
+        {"h2: connection errors", test_h2_connection_errors},
+        {"h2: stream frame dispatch", test_h2_connection_dispatch},
+        {"h2: connection GOAWAY on error", test_h2_connection_goaway_on_error},
+        {"h2: stream continuation", test_h2_connection_stream_continuation},
+        {"h2: refused stream limit", test_h2_connection_refused_stream_limit},
+        {"h2: request headers", test_h2_request_from_headers},
+        {"h2: request header rejection", test_h2_request_rejects_invalid_headers},
+        {"h2: request pseudo-header rules", test_h2_request_pseudo_header_rules},
 #if defined(JANUS_TLS)
         {"tls: handshake and echo", test_tls_handshake},
 #endif
