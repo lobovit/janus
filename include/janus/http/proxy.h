@@ -90,6 +90,11 @@ int janus_proxy_async_step(janus_proxy_async_t *async, bool readable, bool writa
 bool janus_proxy_async_headers_ready(const janus_proxy_async_t *async);
 bool janus_proxy_async_response(const janus_proxy_async_t *async,
                                 janus_proxy_async_response_t *response);
+bool janus_proxy_async_has_buffered(const janus_proxy_async_t *async);
+bool janus_proxy_async_body_done(const janus_proxy_async_t *async);
+int janus_proxy_async_read_body(janus_proxy_async_t *async, void *buffer, size_t capacity,
+                                size_t *produced, bool *done, janus_error_t *error);
+const janus_http_headers_t *janus_proxy_async_trailers(const janus_proxy_async_t *async);
 
 /**
  * janus_http_proxy_set_runtime - Apply timeouts and pool limits from config.

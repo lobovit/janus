@@ -1256,6 +1256,9 @@ int test_connection_proxy_async(void) {
     janus_error_t error;
     char address[64];
     uint16_t upstream_port = 0;
+    unsigned char body_buffer[8];
+    size_t body_total = 0;
+    bool body_done = false;
     int result = 1;
 
     JT_ASSERT_NOT_NULL(pool);
@@ -1318,6 +1321,34 @@ int test_connection_proxy_async(void) {
     JT_ASSERT_EQ_I64(response.status, 200);
     JT_ASSERT(response.has_content_length);
     JT_ASSERT_EQ_U64(response.content_length, 2);
+    for (int iteration = 0; iteration < 100 && !body_done; iteration++) {
+        size_t produced = 0;
+
+        JT_ASSERT_EQ_I64(janus_proxy_async_read_body(async, body_buffer + body_total,
+                                                     sizeof(body_buffer) - body_total, &produced,
+                                                     &body_done, &error),
+                         0);
+        body_total += produced;
+        if (body_done || janus_proxy_async_has_buffered(async)) {
+            continue;
+        }
+        {
+            janus_poll_entry_t entry = {0};
+            int polled;
+
+            entry.fd = janus_proxy_async_fd(async);
+            entry.want_read = janus_proxy_async_want_read(async);
+            entry.want_write = janus_proxy_async_want_write(async);
+            JT_ASSERT(entry.want_read || entry.want_write);
+            polled = janus_poll_wait(&entry, 1, 1000, &error);
+            JT_ASSERT(polled > 0);
+            JT_ASSERT_EQ_I64(janus_proxy_async_step(async, entry.readable, entry.writable, &error),
+                             0);
+        }
+    }
+    JT_ASSERT(body_done);
+    JT_ASSERT_EQ_U64(body_total, 2);
+    JT_ASSERT_MEM_EQ(body_buffer, "ok", 2);
     result = 0;
 
     janus_proxy_async_destroy(async);
