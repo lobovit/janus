@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define JANUS_H2_INITIAL_WINDOW 65535
+#define JANUS_H2_MAX_FLOW_WINDOW 0x7fffffffu
+
 static int janus_h2_connection_append_frame(janus_buffer_t *output, uint8_t type, uint8_t flags,
                                             uint32_t stream_id, const unsigned char *payload,
                                             size_t length) {
@@ -40,6 +43,9 @@ int janus_h2_connection_init(janus_h2_connection_t *connection,
     } else {
         janus_h2_settings_defaults(&connection->local_settings);
     }
+    janus_h2_settings_defaults(&connection->peer_settings);
+    connection->recv_window = JANUS_H2_INITIAL_WINDOW;
+    connection->send_window = JANUS_H2_INITIAL_WINDOW;
     connection->state = JANUS_H2_CONN_PREFACE;
     if (janus_buffer_init(&connection->input, 4096) != 0) {
         return -ENOMEM;
@@ -54,6 +60,15 @@ void janus_h2_connection_set_stream_handler(janus_h2_connection_t *connection,
     }
     connection->stream_handler = handler;
     connection->stream_user = user;
+}
+
+void janus_h2_connection_set_reset_handler(janus_h2_connection_t *connection,
+                                           janus_h2_reset_handler_t handler, void *user) {
+    if (connection == NULL) {
+        return;
+    }
+    connection->reset_handler = handler;
+    connection->reset_user = user;
 }
 
 void janus_h2_connection_destroy(janus_h2_connection_t *connection) {
@@ -117,6 +132,10 @@ static int janus_h2_connection_add_stream(janus_h2_connection_t *connection, uin
     }
     connection->streams[connection->stream_count].stream_id = stream_id;
     connection->streams[connection->stream_count].state = JANUS_H2_STREAM_OPEN;
+    connection->streams[connection->stream_count].recv_window =
+        (int64_t)connection->local_settings.initial_window_size;
+    connection->streams[connection->stream_count].send_window =
+        (int64_t)connection->peer_settings.initial_window_size;
     connection->stream_count++;
     return 0;
 }
@@ -197,6 +216,8 @@ static int janus_h2_connection_handle_data(janus_h2_connection_t *connection,
                                            const unsigned char *payload, janus_buffer_t *output,
                                            janus_error_t *error) {
     janus_h2_stream_t *stream = janus_h2_connection_find_stream(connection, header->stream_id);
+    int64_t size = (int64_t)header->length;
+    int result;
 
     if (stream == NULL) {
         if (header->stream_id <= connection->last_stream_id) {
@@ -210,6 +231,34 @@ static int janus_h2_connection_handle_data(janus_h2_connection_t *connection,
         return janus_h2_connection_send_rst(output, header->stream_id, JANUS_H2_ERROR_STREAM_CLOSED,
                                             error);
     }
+    if (size > stream->recv_window) {
+        size_t index = (size_t)(stream - connection->streams);
+
+        result = janus_h2_connection_send_rst(output, header->stream_id,
+                                              JANUS_H2_ERROR_FLOW_CONTROL_ERROR, error);
+        if (result == 0) {
+            janus_h2_connection_remove_stream(connection, index);
+        }
+        return result;
+    }
+    if (size > connection->recv_window) {
+        JANUS_ERROR_SET(error, -ERANGE, "HTTP/2 connection flow-control window exceeded");
+        return -ERANGE;
+    }
+    stream->recv_window -= size;
+    connection->recv_window -= size;
+    if (size != 0) {
+        result = janus_h2_window_update_encode(output, header->stream_id, (uint32_t)size);
+        if (result == 0) {
+            result = janus_h2_window_update_encode(output, 0, (uint32_t)size);
+        }
+        if (result != 0) {
+            JANUS_ERROR_SET(error, result, "failed to send HTTP/2 WINDOW_UPDATE");
+            return result;
+        }
+        stream->recv_window += size;
+        connection->recv_window += size;
+    }
     if ((header->flags & JANUS_H2_FLAG_END_STREAM) != 0) {
         stream->state = JANUS_H2_STREAM_HALF_CLOSED_REMOTE;
     }
@@ -218,6 +267,46 @@ static int janus_h2_connection_handle_data(janus_h2_connection_t *connection,
         return -ENOTSUP;
     }
     return connection->stream_handler(connection->stream_user, header, payload, output, error);
+}
+
+static int janus_h2_connection_handle_window_update(janus_h2_connection_t *connection,
+                                                    const janus_h2_frame_header_t *header,
+                                                    const unsigned char *payload,
+                                                    janus_buffer_t *output, janus_error_t *error) {
+    uint32_t increment = (((uint32_t)payload[0] & 0x7fu) << 24) | ((uint32_t)payload[1] << 16) |
+                         ((uint32_t)payload[2] << 8) | (uint32_t)payload[3];
+    int64_t next;
+
+    if (header->stream_id == 0) {
+        next = connection->send_window + (int64_t)increment;
+        if (next > (int64_t)JANUS_H2_MAX_FLOW_WINDOW) {
+            JANUS_ERROR_SET(error, -ERANGE, "HTTP/2 connection flow-control window overflow");
+            return -ERANGE;
+        }
+        connection->send_window = next;
+        return 0;
+    }
+
+    {
+        janus_h2_stream_t *stream = janus_h2_connection_find_stream(connection, header->stream_id);
+
+        if (stream == NULL) {
+            return 0;
+        }
+        next = stream->send_window + (int64_t)increment;
+        if (next > (int64_t)JANUS_H2_MAX_FLOW_WINDOW) {
+            size_t index = (size_t)(stream - connection->streams);
+            int result = janus_h2_connection_send_rst(output, header->stream_id,
+                                                      JANUS_H2_ERROR_FLOW_CONTROL_ERROR, error);
+
+            if (result == 0) {
+                janus_h2_connection_remove_stream(connection, index);
+            }
+            return result;
+        }
+        stream->send_window = next;
+    }
+    return 0;
 }
 
 static int janus_h2_connection_handle_continuation(janus_h2_connection_t *connection,
@@ -252,6 +341,9 @@ static int janus_h2_connection_handle_rst_stream(janus_h2_connection_t *connecti
         size_t index = (size_t)(stream - connection->streams);
 
         janus_h2_connection_remove_stream(connection, index);
+    }
+    if (connection->reset_handler != NULL) {
+        connection->reset_handler(connection->reset_user, header->stream_id);
     }
     return 0;
 }
@@ -293,10 +385,33 @@ static int janus_h2_connection_handle_settings(janus_h2_connection_t *connection
         return 0;
     }
 
-    result = janus_h2_settings_parse(payload, header->length, &connection->peer_settings);
-    if (result != 0) {
-        JANUS_ERROR_SET(error, result, "invalid HTTP/2 SETTINGS payload");
-        return result;
+    {
+        int64_t old_initial = (int64_t)connection->peer_settings.initial_window_size;
+
+        result = janus_h2_settings_parse(payload, header->length, &connection->peer_settings);
+        if (result != 0) {
+            JANUS_ERROR_SET(error, result, "invalid HTTP/2 SETTINGS payload");
+            return result;
+        }
+        if (connection->peer_settings.has_initial_window_size) {
+            int64_t delta = (int64_t)connection->peer_settings.initial_window_size - old_initial;
+            size_t index;
+
+            if (delta != 0) {
+                for (index = 0; index < connection->stream_count; index++) {
+                    int64_t next = connection->streams[index].send_window + delta;
+
+                    if (next > (int64_t)JANUS_H2_MAX_FLOW_WINDOW) {
+                        JANUS_ERROR_SET(error, -ERANGE,
+                                        "HTTP/2 INITIAL_WINDOW_SIZE overflows a stream window");
+                        return -ERANGE;
+                    }
+                }
+                for (index = 0; index < connection->stream_count; index++) {
+                    connection->streams[index].send_window += delta;
+                }
+            }
+        }
     }
     result = janus_h2_connection_append_frame(output, JANUS_H2_FRAME_SETTINGS, JANUS_H2_FLAG_ACK, 0,
                                               NULL, 0);
@@ -336,6 +451,9 @@ static int janus_h2_connection_handle_frame(janus_h2_connection_t *connection,
             return janus_h2_connection_handle_data(connection, header, payload, output, error);
         case JANUS_H2_FRAME_RST_STREAM:
             return janus_h2_connection_handle_rst_stream(connection, header, error);
+        case JANUS_H2_FRAME_WINDOW_UPDATE:
+            return janus_h2_connection_handle_window_update(connection, header, payload, output,
+                                                            error);
         case JANUS_H2_FRAME_CONTINUATION:
             return janus_h2_connection_handle_continuation(connection, header, payload, output,
                                                            error);
@@ -428,9 +546,13 @@ int janus_h2_connection_feed(janus_h2_connection_t *connection, const unsigned c
         }
         result = janus_h2_connection_handle_frame(connection, &header, payload, output, error);
         if (result != 0) {
-            uint32_t code =
-                result == -ENOTSUP ? JANUS_H2_ERROR_INTERNAL_ERROR : JANUS_H2_ERROR_PROTOCOL_ERROR;
+            uint32_t code = JANUS_H2_ERROR_PROTOCOL_ERROR;
 
+            if (result == -ENOTSUP) {
+                code = JANUS_H2_ERROR_INTERNAL_ERROR;
+            } else if (result == -ERANGE) {
+                code = JANUS_H2_ERROR_FLOW_CONTROL_ERROR;
+            }
             return janus_h2_connection_fail(connection, output, code, result, error);
         }
         janus_buffer_consume(&connection->input, (size_t)header.length + 9u);

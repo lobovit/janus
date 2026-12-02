@@ -38,6 +38,7 @@ void janus_io_tls_destroy(janus_io_t *io);
  * or another negative errno on failure.
  */
 int janus_io_read(janus_io_t *io, void *buffer, size_t length, size_t *bytes_read);
+int janus_io_peek(janus_io_t *io, void *buffer, size_t length, size_t *bytes_read);
 
 /**
  * janus_io_write - Write to the socket.

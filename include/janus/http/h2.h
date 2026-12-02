@@ -99,6 +99,7 @@ int janus_h2_goaway_encode(janus_buffer_t *output, uint32_t last_stream_id, uint
 int janus_h2_goaway_parse(const unsigned char *payload, size_t length, uint32_t *last_stream_id,
                           uint32_t *error_code, const unsigned char **debug, size_t *debug_len);
 int janus_h2_rst_stream_encode(janus_buffer_t *output, uint32_t stream_id, uint32_t error_code);
+int janus_h2_window_update_encode(janus_buffer_t *output, uint32_t stream_id, uint32_t increment);
 int janus_h2_hpack_context_init(janus_h2_hpack_context_t **out, size_t max_size);
 void janus_h2_hpack_context_destroy(janus_h2_hpack_context_t *context);
 void janus_h2_settings_defaults(janus_h2_settings_t *settings);

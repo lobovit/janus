@@ -111,6 +111,56 @@ int janus_io_read(janus_io_t *io, void *buffer, size_t length, size_t *bytes_rea
     return 0;
 }
 
+int janus_io_peek(janus_io_t *io, void *buffer, size_t length, size_t *bytes_read) {
+    if (io == NULL || bytes_read == NULL) {
+        return -EINVAL;
+    }
+    *bytes_read = 0;
+    if (length == 0) {
+        return 0;
+    }
+    if (buffer == NULL) {
+        return -EINVAL;
+    }
+    if (!janus_net_is_valid(io->fd)) {
+        return -EBADF;
+    }
+#if defined(JANUS_TLS)
+    if (io->tls != NULL) {
+        return -ENOTSUP;
+    }
+#endif
+#if defined(_WIN32)
+    {
+        int received;
+
+        if (length > (size_t)INT_MAX) {
+            length = (size_t)INT_MAX;
+        }
+        do {
+            received = recv((SOCKET)io->fd, (char *)buffer, (int)length, MSG_PEEK);
+        } while (received < 0 && WSAGetLastError() == WSAEINTR);
+        if (received < 0) {
+            return janus_net_last_error();
+        }
+        *bytes_read = (size_t)received;
+    }
+#else
+    {
+        ssize_t received;
+
+        do {
+            received = recv(io->fd, buffer, length, MSG_PEEK);
+        } while (received < 0 && errno == EINTR);
+        if (received < 0) {
+            return janus_net_last_error();
+        }
+        *bytes_read = (size_t)received;
+    }
+#endif
+    return 0;
+}
+
 int janus_io_write(janus_io_t *io, const void *buffer, size_t length, size_t *bytes_written) {
     if (io == NULL || bytes_written == NULL) {
         return -EINVAL;

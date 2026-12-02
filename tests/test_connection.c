@@ -919,3 +919,118 @@ int test_connection_reverse_proxy_health(void) {
     janus_http_proxy_shutdown();
     return 0;
 }
+
+int test_connection_proxy_h2(void) {
+    janus_pool_t *pool = janus_pool_create(0);
+    janus_upstream_config_t upstream;
+    janus_reverse_proxy_config_t proxy;
+    janus_http_request_t request;
+    jt_connection_pair_t pair;
+    jt_mock_upstream_t mock;
+    janus_h2_hpack_context_t *encoder = NULL;
+    janus_h2_hpack_context_t *decoder = NULL;
+    janus_h2_response_t h2_response;
+    janus_buffer_t output;
+    janus_error_t error;
+    char address[64];
+    uint16_t upstream_port = 0;
+    int status = 0;
+    bool keep_alive = false;
+    bool started = false;
+    size_t offset = 0;
+    size_t count = 0;
+    size_t consumed = 0;
+    bool saw_status = false;
+    bool saw_body = false;
+
+    JT_ASSERT_NOT_NULL(pool);
+    memset(&mock, 0, sizeof(mock));
+    mock.listener = JANUS_INVALID_SOCKET;
+    mock.connections = 1;
+    JT_ASSERT_EQ_I64(jt_connection_pair_open(&pair), 0);
+    JT_ASSERT_EQ_I64(janus_net_listen("127.0.0.1", 0, 4, &mock.listener, &error), 0);
+    JT_ASSERT_EQ_I64(janus_net_local_port(mock.listener, &upstream_port, &error), 0);
+    (void)snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned int)upstream_port);
+    memset(&upstream, 0, sizeof(upstream));
+    upstream.address = address;
+    upstream.address_len = strlen(address);
+    upstream.host = "127.0.0.1";
+    upstream.host_len = 9;
+    upstream.port = upstream_port;
+    upstream.weight = 1;
+    memset(&proxy, 0, sizeof(proxy));
+    proxy.upstreams = &upstream;
+    proxy.upstream_count = 1;
+    proxy.lb_policy = JANUS_LB_ROUND_ROBIN;
+
+    janus_http_request_init(&request, pool);
+    request.method = JANUS_HTTP_METHOD_GET;
+    request.method_name = "GET";
+    request.method_len = 3;
+    request.path = "/";
+    request.path_len = 1;
+    request.host = "example.com";
+    request.host_len = 11;
+    request.target = "/";
+    request.target_len = 1;
+    request.target_form = JANUS_HTTP_TARGET_FORM_ORIGIN;
+    request.version = JANUS_HTTP_VERSION_11;
+    request.keep_alive = true;
+    request.body_mode = JANUS_HTTP_BODY_CONTENT_LENGTH;
+    request.content_length = 4;
+
+    JT_ASSERT_EQ_I64(janus_h2_hpack_context_init(&encoder, 4096), 0);
+    JT_ASSERT_EQ_I64(janus_h2_hpack_context_init(&decoder, 4096), 0);
+    JT_ASSERT_EQ_I64(janus_buffer_init(&output, 512), 0);
+    JT_ASSERT_EQ_I64(janus_h2_response_init(&h2_response, encoder, &output, 1, 16384), 0);
+    JT_ASSERT_EQ_I64(jt_mock_upstream_start(&mock), 0);
+    JT_ASSERT_EQ_I64(janus_http_proxy_request_h2(&proxy, &request, (const unsigned char *)"body", 4,
+                                                 NULL, NULL, &h2_response, &status, &keep_alive,
+                                                 &started, &error),
+                     0);
+    JT_ASSERT_EQ_I64(status, 200);
+    JT_ASSERT(started);
+    JT_ASSERT(keep_alive);
+
+    while (offset + 9u <= janus_buffer_length(&output)) {
+        janus_h2_frame_header_t header;
+        const unsigned char *data = janus_buffer_const_data(&output);
+
+        JT_ASSERT_EQ_I64(janus_h2_frame_header_parse(
+                             data + offset, janus_buffer_length(&output) - offset, 16384, &header),
+                         0);
+        JT_ASSERT(janus_buffer_length(&output) - offset >= (size_t)header.length + 9u);
+        if (header.type == JANUS_H2_FRAME_HEADERS) {
+            janus_h2_header_field_t fields[8];
+
+            JT_ASSERT_EQ_I64(janus_h2_hpack_decode_context(decoder, data + offset + 9u,
+                                                           header.length, fields, 8, &count,
+                                                           &consumed, 65536),
+                             0);
+            JT_ASSERT_EQ_U64(fields[0].value_len, 3);
+            JT_ASSERT(memcmp(fields[0].value, "200", 3) == 0);
+            saw_status = true;
+        } else if (header.type == JANUS_H2_FRAME_DATA) {
+            if (header.length == 11) {
+                JT_ASSERT(memcmp(data + offset + 9u, "upstream ok", 11) == 0);
+                saw_body = true;
+            } else {
+                JT_ASSERT_EQ_U64(header.length, 0);
+                JT_ASSERT((header.flags & JANUS_H2_FLAG_END_STREAM) != 0);
+            }
+        }
+        offset += header.length + 9u;
+    }
+    JT_ASSERT(saw_status);
+    JT_ASSERT(saw_body);
+
+    jt_mock_upstream_join(&mock);
+    janus_net_close(mock.listener);
+    jt_connection_pair_close(&pair);
+    janus_h2_response_destroy(&h2_response);
+    janus_buffer_free(&output);
+    janus_h2_hpack_context_destroy(decoder);
+    janus_h2_hpack_context_destroy(encoder);
+    janus_pool_destroy(pool);
+    return 0;
+}

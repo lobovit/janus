@@ -92,6 +92,9 @@ LIB_SRC := \
   src/http/h2.c \
   src/http/h2_conn.c \
   src/http/h2_request.c \
+  src/http/h2_response.c \
+  src/http/h2_dispatch.c \
+  src/http/h2_serve.c \
   src/http/status.c \
   src/http/limits.c \
   src/http/method.c \
@@ -129,6 +132,9 @@ TEST_SRC := \
   tests/test_h2.c \
   tests/test_h2_conn.c \
   tests/test_h2_request.c \
+  tests/test_h2_response.c \
+  tests/test_h2_dispatch.c \
+  tests/test_h2_serve.c \
   tests/test_http_headers.c \
   tests/test_http_uri.c \
   tests/test_http_parser.c \

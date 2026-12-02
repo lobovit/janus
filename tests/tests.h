@@ -97,9 +97,17 @@ int test_h2_connection_dispatch(void);
 int test_h2_connection_goaway_on_error(void);
 int test_h2_connection_stream_continuation(void);
 int test_h2_connection_refused_stream_limit(void);
+int test_h2_connection_flow_control(void);
+int test_h2_connection_initial_window_update(void);
 int test_h2_request_from_headers(void);
 int test_h2_request_rejects_invalid_headers(void);
 int test_h2_request_pseudo_header_rules(void);
+int test_h2_response_headers_and_data(void);
+int test_h2_response_continuation_and_trailers(void);
+int test_h2_response_flow_control(void);
+int test_h2_dispatch_respond(void);
+int test_h2_serve_respond(void);
+int test_connection_proxy_h2(void);
 
 #if defined(JANUS_TLS)
 int test_tls_handshake(void);

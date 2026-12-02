@@ -1,0 +1,541 @@
+#include "janus/http/h2_dispatch.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "janus/http/h2_request.h"
+#include "janus/http/h2_response.h"
+#include "janus/http/method.h"
+#include "janus/http/proxy.h"
+#include "janus/http/status.h"
+#include "janus/server/metrics.h"
+
+typedef struct janus_h2_dispatch_stream {
+    uint32_t stream_id;
+    janus_pool_t *pool;
+    janus_buffer_t block;
+    janus_buffer_t body;
+    janus_h2_response_t response;
+    janus_http_request_t request;
+    const janus_handler_config_t *handler;
+    bool headers_decoded;
+    bool responded;
+    bool proxy_pending;
+    bool header_end_stream;
+    bool trailers_end_stream;
+    bool response_initialized;
+} janus_h2_dispatch_stream_t;
+
+struct janus_h2_dispatch {
+    const janus_router_t *router;
+    janus_h2_connection_t *connection;
+    janus_http_limits_t limits;
+    uint32_t max_header_list;
+    uint32_t max_frame_size;
+    janus_h2_hpack_context_t *decoder;
+    janus_h2_hpack_context_t *encoder;
+    janus_h2_dispatch_stream_t *streams;
+    size_t stream_count;
+    size_t stream_capacity;
+};
+
+static janus_h2_dispatch_stream_t *janus_h2_dispatch_find(janus_h2_dispatch_t *dispatch,
+                                                          uint32_t stream_id) {
+    size_t index;
+
+    for (index = 0; index < dispatch->stream_count; index++) {
+        if (dispatch->streams[index].stream_id == stream_id) {
+            return &dispatch->streams[index];
+        }
+    }
+    return NULL;
+}
+
+static void janus_h2_dispatch_remove(janus_h2_dispatch_t *dispatch, size_t index) {
+    janus_h2_dispatch_stream_t *stream = &dispatch->streams[index];
+
+    if (stream->response_initialized) {
+        janus_h2_response_destroy(&stream->response);
+    }
+    janus_buffer_free(&stream->block);
+    janus_buffer_free(&stream->body);
+    janus_pool_destroy(stream->pool);
+    dispatch->stream_count--;
+    if (index != dispatch->stream_count) {
+        dispatch->streams[index] = dispatch->streams[dispatch->stream_count];
+    }
+}
+static int janus_h2_dispatch_add(janus_h2_dispatch_t *dispatch, uint32_t stream_id,
+                                 janus_error_t *error) {
+    janus_h2_dispatch_stream_t *streams;
+    janus_h2_dispatch_stream_t *stream;
+    size_t capacity;
+
+    if (dispatch->stream_count == dispatch->stream_capacity) {
+        capacity = dispatch->stream_capacity == 0 ? 8u : dispatch->stream_capacity * 2u;
+        if (capacity < dispatch->stream_capacity ||
+            capacity > SIZE_MAX / sizeof(*dispatch->streams)) {
+            JANUS_ERROR_SET(error, -E2BIG, "too many HTTP/2 dispatch streams");
+            return -E2BIG;
+        }
+        streams = (janus_h2_dispatch_stream_t *)realloc(dispatch->streams,
+                                                        capacity * sizeof(*dispatch->streams));
+        if (streams == NULL) {
+            JANUS_ERROR_SET(error, -ENOMEM, "out of memory tracking HTTP/2 dispatch streams");
+            return -ENOMEM;
+        }
+        dispatch->streams = streams;
+        dispatch->stream_capacity = capacity;
+    }
+    stream = &dispatch->streams[dispatch->stream_count];
+    memset(stream, 0, sizeof(*stream));
+    stream->stream_id = stream_id;
+    stream->pool = janus_pool_create(0);
+    if (stream->pool == NULL) {
+        JANUS_ERROR_SET(error, -ENOMEM, "out of memory creating HTTP/2 request pool");
+        return -ENOMEM;
+    }
+    if (janus_buffer_init(&stream->block, 1024) != 0 ||
+        janus_buffer_init(&stream->body, 1024) != 0) {
+        janus_buffer_free(&stream->block);
+        janus_buffer_free(&stream->body);
+        janus_pool_destroy(stream->pool);
+        JANUS_ERROR_SET(error, -ENOMEM, "out of memory creating HTTP/2 stream buffers");
+        return -ENOMEM;
+    }
+    dispatch->stream_count++;
+    return 0;
+}
+
+static int janus_h2_dispatch_send_response(janus_h2_dispatch_t *dispatch,
+                                           janus_h2_dispatch_stream_t *stream, int status,
+                                           const char *body, size_t body_length, bool head_only,
+                                           janus_buffer_t *output, janus_error_t *error) {
+    janus_h2_response_t response;
+    janus_h2_header_field_t fields[2];
+    char content_length[32];
+    size_t field_count = 1;
+    bool end_stream;
+    int result;
+
+    fields[0].name = "content-type";
+    fields[0].name_len = 12;
+    fields[0].value = "text/plain; charset=utf-8";
+    fields[0].value_len = 25;
+    if (body_length != 0 || head_only) {
+        int length = snprintf(content_length, sizeof(content_length), "%zu", body_length);
+
+        if (length < 0) {
+            JANUS_ERROR_SET(error, -EIO, "failed to format HTTP/2 Content-Length");
+            return -EIO;
+        }
+        fields[1].name = "content-length";
+        fields[1].name_len = 14;
+        fields[1].value = content_length;
+        fields[1].value_len = (size_t)length;
+        field_count = 2;
+    }
+    end_stream = head_only || body_length == 0;
+    result = janus_h2_response_init(&response, dispatch->encoder, output, stream->stream_id,
+                                    dispatch->max_frame_size);
+    if (result == 0) {
+        result = janus_h2_response_send_headers(&response, status, fields, field_count, end_stream,
+                                                error);
+    }
+    if (result == 0 && !end_stream) {
+        result = janus_h2_response_write_data(&response, body, body_length, true, error);
+    }
+    if (result == 0) {
+        stream->responded = true;
+        janus_metrics_record_request(status);
+    }
+    return result;
+}
+
+static janus_h2_stream_t *janus_h2_dispatch_connection_stream(janus_h2_dispatch_t *dispatch,
+                                                              uint32_t stream_id) {
+    size_t index;
+
+    if (dispatch->connection == NULL) {
+        return NULL;
+    }
+    for (index = 0; index < dispatch->connection->stream_count; index++) {
+        if (dispatch->connection->streams[index].stream_id == stream_id) {
+            return &dispatch->connection->streams[index];
+        }
+    }
+    return NULL;
+}
+static int janus_h2_dispatch_proxy(janus_h2_dispatch_t *dispatch,
+                                   janus_h2_dispatch_stream_t *stream, janus_buffer_t *output,
+                                   janus_error_t *error) {
+    const unsigned char *body = janus_buffer_const_data(&stream->body);
+    size_t body_length = janus_buffer_length(&stream->body);
+    int status = 0;
+    bool keep_alive = false;
+    bool started = false;
+    int result;
+
+    if (stream->request.body_mode != JANUS_HTTP_BODY_NONE &&
+        stream->request.content_length != (uint64_t)body_length) {
+        stream->proxy_pending = false;
+        return janus_h2_dispatch_send_response(dispatch, stream, 400, "content-length mismatch\n",
+                                               22, stream->request.method == JANUS_HTTP_METHOD_HEAD,
+                                               output, error);
+    }
+    if (stream->request.body_mode == JANUS_HTTP_BODY_NONE && body_length != 0) {
+        stream->request.body_mode = JANUS_HTTP_BODY_CONTENT_LENGTH;
+        stream->request.content_length = (uint64_t)body_length;
+    }
+    if (!stream->response_initialized) {
+        janus_h2_stream_t *connection_stream =
+            janus_h2_dispatch_connection_stream(dispatch, stream->stream_id);
+
+        result = janus_h2_response_init(&stream->response, dispatch->encoder, output,
+                                        stream->stream_id, dispatch->max_frame_size);
+        if (result != 0) {
+            JANUS_ERROR_SET(error, result, "failed to initialize HTTP/2 proxy response");
+            return result;
+        }
+        if (connection_stream != NULL && dispatch->connection != NULL) {
+            janus_h2_response_set_windows(&stream->response, &dispatch->connection->send_window,
+                                          &connection_stream->send_window);
+        }
+        stream->response_initialized = true;
+    }
+    result = janus_http_proxy_request_h2(&stream->handler->as.reverse_proxy, &stream->request,
+                                         body_length != 0 ? body : NULL, body_length, NULL, NULL,
+                                         &stream->response, &status, &keep_alive, &started, error);
+    (void)keep_alive;
+    stream->proxy_pending = false;
+    if (result == 0) {
+        stream->responded = true;
+        janus_metrics_record_request(status);
+        return 0;
+    }
+    if (started) {
+        stream->responded = true;
+        return 0;
+    }
+    status = result == -ETIMEDOUT
+                 ? 504
+                 : (result == -ENOTSUP ? 501 : (result == -EHOSTUNREACH ? 503 : 502));
+    return janus_h2_dispatch_send_response(dispatch, stream, status, "upstream failure\n", 17,
+                                           stream->request.method == JANUS_HTTP_METHOD_HEAD, output,
+                                           error);
+}
+static int janus_h2_dispatch_finish_headers(janus_h2_dispatch_t *dispatch,
+                                            janus_h2_dispatch_stream_t *stream, bool end_stream,
+                                            janus_buffer_t *output, janus_error_t *error) {
+    janus_h2_header_field_t fields[128];
+    janus_http_request_t request;
+    size_t count = 0;
+    size_t consumed = 0;
+    size_t route_index = 0;
+    int result;
+
+    result = janus_h2_hpack_decode_context(
+        dispatch->decoder, janus_buffer_const_data(&stream->block),
+        janus_buffer_length(&stream->block), fields, sizeof(fields) / sizeof(fields[0]), &count,
+        &consumed, dispatch->max_header_list);
+    janus_buffer_clear(&stream->block);
+    if (result != 0) {
+        JANUS_ERROR_SET(error, result, "invalid HTTP/2 header block");
+        return result;
+    }
+    janus_http_request_init(&request, stream->pool);
+    result = janus_h2_request_from_headers(fields, count, end_stream, &dispatch->limits, &request,
+                                           error);
+    if (result != 0) {
+        return janus_h2_dispatch_send_response(dispatch, stream, 400, "bad request\n", 12, false,
+                                               output, error);
+    }
+    stream->headers_decoded = true;
+    if (dispatch->router == NULL) {
+        return janus_h2_dispatch_send_response(dispatch, stream, 500, "internal server error\n", 22,
+                                               request.method == JANUS_HTTP_METHOD_HEAD, output,
+                                               error);
+    }
+
+    result = janus_router_match(dispatch->router, &request, &route_index);
+    if (result != 0) {
+        return janus_h2_dispatch_send_response(dispatch, stream, 404, "not found\n", 10,
+                                               request.method == JANUS_HTTP_METHOD_HEAD, output,
+                                               error);
+    }
+    {
+        const janus_route_config_t *route = janus_router_route(dispatch->router, route_index);
+        const janus_handler_config_t *handler =
+            route != NULL && route->handler_count > 0 ? &route->handlers[0] : NULL;
+
+        if (handler == NULL) {
+            return janus_h2_dispatch_send_response(dispatch, stream, 500, "internal server error\n",
+                                                   22, request.method == JANUS_HTTP_METHOD_HEAD,
+                                                   output, error);
+        }
+        if (handler->type == JANUS_HANDLER_RESPOND) {
+            return janus_h2_dispatch_send_response(
+                dispatch, stream, handler->as.respond.status, handler->as.respond.body,
+                handler->as.respond.body_len, request.method == JANUS_HTTP_METHOD_HEAD, output,
+                error);
+        }
+        if (handler->type == JANUS_HANDLER_REVERSE_PROXY) {
+            stream->request = request;
+            stream->handler = handler;
+            stream->proxy_pending = true;
+            stream->header_end_stream = end_stream;
+            if (end_stream) {
+                return janus_h2_dispatch_proxy(dispatch, stream, output, error);
+            }
+            return 0;
+        }
+        return janus_h2_dispatch_send_response(dispatch, stream, 501, "not implemented\n", 16,
+                                               request.method == JANUS_HTTP_METHOD_HEAD, output,
+                                               error);
+    }
+}
+
+static int janus_h2_dispatch_handle_headers(janus_h2_dispatch_t *dispatch,
+                                            const janus_h2_frame_header_t *header,
+                                            const unsigned char *payload, janus_buffer_t *output,
+                                            janus_error_t *error) {
+    janus_h2_dispatch_stream_t *stream = janus_h2_dispatch_find(dispatch, header->stream_id);
+    size_t offset = 0;
+    size_t padding = 0;
+    size_t fragment_length;
+    int result;
+
+    if (stream == NULL) {
+        result = janus_h2_dispatch_add(dispatch, header->stream_id, error);
+        if (result != 0) {
+            return result;
+        }
+        stream = &dispatch->streams[dispatch->stream_count - 1u];
+    }
+    if ((header->flags & JANUS_H2_FLAG_PADDED) != 0) {
+        padding = (size_t)payload[0];
+        offset = 1;
+    }
+    if ((header->flags & JANUS_H2_FLAG_PRIORITY) != 0) {
+        offset += 5u;
+    }
+    if (offset > header->length || padding > header->length - offset) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid HTTP/2 HEADERS padding");
+        return -EINVAL;
+    }
+    fragment_length = header->length - offset - padding;
+    result = janus_buffer_append(&stream->block, payload + offset, fragment_length);
+    if (result != 0) {
+        JANUS_ERROR_SET(error, result, "out of memory buffering HTTP/2 headers");
+        return result;
+    }
+    stream->header_end_stream = (header->flags & JANUS_H2_FLAG_END_STREAM) != 0;
+    if ((header->flags & JANUS_H2_FLAG_END_HEADERS) == 0) {
+        return 0;
+    }
+    if (stream->headers_decoded) {
+        /* Trailer sections still need HPACK decoding to keep the context valid. */
+        janus_h2_header_field_t trailers[16];
+        size_t count = 0;
+        size_t consumed = 0;
+
+        stream->trailers_end_stream = stream->header_end_stream;
+        result = janus_h2_hpack_decode_context(
+            dispatch->decoder, janus_buffer_const_data(&stream->block),
+            janus_buffer_length(&stream->block), trailers, sizeof(trailers) / sizeof(trailers[0]),
+            &count, &consumed, dispatch->max_header_list);
+        janus_buffer_clear(&stream->block);
+        if (result == 0 && stream->trailers_end_stream && stream->proxy_pending) {
+            return janus_h2_dispatch_proxy(dispatch, stream, output, error);
+        }
+        return result;
+    }
+    return janus_h2_dispatch_finish_headers(dispatch, stream, stream->header_end_stream, output,
+                                            error);
+}
+
+static int janus_h2_dispatch_handle_continuation(janus_h2_dispatch_t *dispatch,
+                                                 const janus_h2_frame_header_t *header,
+                                                 const unsigned char *payload,
+                                                 janus_buffer_t *output, janus_error_t *error) {
+    janus_h2_dispatch_stream_t *stream = janus_h2_dispatch_find(dispatch, header->stream_id);
+
+    if (stream == NULL) {
+        JANUS_ERROR_SET(error, -EINVAL, "HTTP/2 CONTINUATION without HEADERS");
+        return -EINVAL;
+    }
+    if (janus_buffer_append(&stream->block, payload, header->length) != 0) {
+        JANUS_ERROR_SET(error, -ENOMEM, "out of memory buffering HTTP/2 headers");
+        return -ENOMEM;
+    }
+    if ((header->flags & JANUS_H2_FLAG_END_HEADERS) == 0) {
+        return 0;
+    }
+    if (stream->headers_decoded) {
+        janus_h2_header_field_t trailers[16];
+        size_t count = 0;
+        size_t consumed = 0;
+        int result = janus_h2_hpack_decode_context(
+            dispatch->decoder, janus_buffer_const_data(&stream->block),
+            janus_buffer_length(&stream->block), trailers, sizeof(trailers) / sizeof(trailers[0]),
+            &count, &consumed, dispatch->max_header_list);
+
+        janus_buffer_clear(&stream->block);
+        if (result == 0 && stream->trailers_end_stream && stream->proxy_pending) {
+            return janus_h2_dispatch_proxy(dispatch, stream, output, error);
+        }
+        return result;
+    }
+    return janus_h2_dispatch_finish_headers(dispatch, stream, stream->header_end_stream, output,
+                                            error);
+}
+
+static int janus_h2_dispatch_handle_data(janus_h2_dispatch_t *dispatch,
+                                         const janus_h2_frame_header_t *header,
+                                         const unsigned char *payload, janus_buffer_t *output,
+                                         janus_error_t *error) {
+    janus_h2_dispatch_stream_t *stream = janus_h2_dispatch_find(dispatch, header->stream_id);
+    size_t offset = 0;
+    size_t padding = 0;
+    size_t length;
+    int result;
+
+    if (stream == NULL || !stream->proxy_pending || stream->responded) {
+        return 0;
+    }
+    if ((header->flags & JANUS_H2_FLAG_PADDED) != 0) {
+        padding = (size_t)payload[0];
+        offset = 1;
+    }
+    if (offset > header->length || padding > header->length - offset) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid HTTP/2 DATA padding");
+        return -EINVAL;
+    }
+    length = header->length - offset - padding;
+    if (dispatch->limits.max_body_bytes != JANUS_HTTP_LIMIT_UNLIMITED &&
+        (janus_buffer_length(&stream->body) > dispatch->limits.max_body_bytes ||
+         length > dispatch->limits.max_body_bytes - janus_buffer_length(&stream->body))) {
+        stream->proxy_pending = false;
+        return janus_h2_dispatch_send_response(dispatch, stream, 413, "payload too large\n", 18,
+                                               stream->request.method == JANUS_HTTP_METHOD_HEAD,
+                                               output, error);
+    }
+    result = janus_buffer_append(&stream->body, payload + offset, length);
+    if (result != 0) {
+        JANUS_ERROR_SET(error, result, "out of memory buffering HTTP/2 request body");
+        return result;
+    }
+    if ((header->flags & JANUS_H2_FLAG_END_STREAM) != 0) {
+        return janus_h2_dispatch_proxy(dispatch, stream, output, error);
+    }
+    return 0;
+}
+int janus_h2_dispatch_frame(void *user, const janus_h2_frame_header_t *header,
+                            const unsigned char *payload, janus_buffer_t *output,
+                            janus_error_t *error) {
+    janus_h2_dispatch_t *dispatch = (janus_h2_dispatch_t *)user;
+
+    if (dispatch == NULL || header == NULL || output == NULL ||
+        (header->length != 0 && payload == NULL)) {
+        return -EINVAL;
+    }
+    switch (header->type) {
+        case JANUS_H2_FRAME_HEADERS:
+            return janus_h2_dispatch_handle_headers(dispatch, header, payload, output, error);
+        case JANUS_H2_FRAME_CONTINUATION:
+            return janus_h2_dispatch_handle_continuation(dispatch, header, payload, output, error);
+        case JANUS_H2_FRAME_DATA:
+            return janus_h2_dispatch_handle_data(dispatch, header, payload, output, error);
+        default:
+            return 0;
+    }
+}
+
+int janus_h2_dispatch_flush(janus_h2_dispatch_t *dispatch, janus_buffer_t *output,
+                            janus_error_t *error) {
+    size_t index;
+
+    if (dispatch == NULL) {
+        return -EINVAL;
+    }
+    for (index = 0; index < dispatch->stream_count; index++) {
+        janus_h2_dispatch_stream_t *stream = &dispatch->streams[index];
+        int result;
+
+        if (!stream->response_initialized || stream->response.ended) {
+            continue;
+        }
+        stream->response.output = output;
+        result = janus_h2_response_flush(&stream->response, error);
+        if (result != 0) {
+            return result;
+        }
+    }
+    return 0;
+}
+
+void janus_h2_dispatch_reset(void *user, uint32_t stream_id) {
+    janus_h2_dispatch_t *dispatch = (janus_h2_dispatch_t *)user;
+    size_t index;
+
+    if (dispatch == NULL) {
+        return;
+    }
+    for (index = 0; index < dispatch->stream_count; index++) {
+        if (dispatch->streams[index].stream_id == stream_id) {
+            janus_h2_dispatch_remove(dispatch, index);
+            return;
+        }
+    }
+}
+janus_h2_dispatch_t *janus_h2_dispatch_create(const janus_router_t *router,
+                                              janus_h2_connection_t *connection,
+                                              const janus_http_limits_t *limits,
+                                              uint32_t max_header_list, uint32_t max_frame_size,
+                                              janus_error_t *error) {
+    janus_h2_dispatch_t *dispatch;
+
+    dispatch = (janus_h2_dispatch_t *)calloc(1, sizeof(*dispatch));
+    if (dispatch == NULL) {
+        JANUS_ERROR_SET(error, -ENOMEM, "out of memory creating HTTP/2 dispatcher");
+        return NULL;
+    }
+    dispatch->router = router;
+    dispatch->connection = connection;
+    if (limits == NULL) {
+        janus_http_limits_defaults(&dispatch->limits);
+    } else {
+        dispatch->limits = *limits;
+    }
+    dispatch->max_header_list = max_header_list != 0 ? max_header_list : 65536u;
+    dispatch->max_frame_size = max_frame_size != 0 ? max_frame_size : 16384u;
+    if (janus_h2_hpack_context_init(&dispatch->decoder, 4096) != 0 ||
+        janus_h2_hpack_context_init(&dispatch->encoder, 4096) != 0) {
+        JANUS_ERROR_SET(error, -ENOMEM, "out of memory creating HTTP/2 HPACK contexts");
+        janus_h2_dispatch_destroy(dispatch);
+        return NULL;
+    }
+    return dispatch;
+}
+
+void janus_h2_dispatch_destroy(janus_h2_dispatch_t *dispatch) {
+    size_t index;
+
+    if (dispatch == NULL) {
+        return;
+    }
+    for (index = 0; index < dispatch->stream_count; index++) {
+        if (dispatch->streams[index].response_initialized) {
+            janus_h2_response_destroy(&dispatch->streams[index].response);
+        }
+        janus_buffer_free(&dispatch->streams[index].block);
+        janus_buffer_free(&dispatch->streams[index].body);
+        janus_pool_destroy(dispatch->streams[index].pool);
+    }
+    free(dispatch->streams);
+    janus_h2_hpack_context_destroy(dispatch->decoder);
+    janus_h2_hpack_context_destroy(dispatch->encoder);
+    free(dispatch);
+}

@@ -8,6 +8,8 @@
 #include <string.h>
 
 #include "janus/http/connection.h"
+#include "janus/http/h2.h"
+#include "janus/http/h2_serve.h"
 #include "janus/http/proxy.h"
 #include "janus/http/router.h"
 #include "janus/platform/net.h"
@@ -446,6 +448,7 @@ static int janus_server_worker_main(void *argument) {
                 janus_metrics_record_connection(true);
 
                 janus_io_init(&io, client);
+                bool use_h2 = false;
 #if defined(JANUS_TLS)
                 if (worker->listeners[index].tls != NULL) {
                     janus_tls_connection_t *tls_connection = NULL;
@@ -462,13 +465,39 @@ static int janus_server_worker_main(void *argument) {
                         continue;
                     }
                     janus_io_set_tls(&io, tls_connection);
+                    {
+                        const char *alpn = NULL;
+                        size_t alpn_len = 0;
+
+                        if (janus_tls_connection_selected_alpn(tls_connection, &alpn, &alpn_len) ==
+                                0 &&
+                            alpn_len == 2 && memcmp(alpn, "h2", 2) == 0) {
+                            use_h2 = true;
+                        }
+                    }
                 }
 #endif
+                if (!use_h2 && io.tls == NULL) {
+                    unsigned char preface[24];
+                    size_t preface_len = 0;
+
+                    if (janus_io_peek(&io, preface, sizeof(preface), &preface_len) == 0 &&
+                        janus_h2_preface_matches(preface, preface_len)) {
+                        use_h2 = true;
+                    }
+                }
                 janus_error_clear(&connection_error);
-                if (janus_http_connection_serve(
-                        worker->listeners[index].server, worker->listeners[index].router, &io, peer,
-                        worker->logger, worker->limits, &connection_error) != 0 &&
-                    worker->logger != NULL) {
+                if (use_h2) {
+                    if (janus_h2_serve(worker->listeners[index].router, &io, peer, worker->logger,
+                                       worker->limits, &connection_error) != 0 &&
+                        worker->logger != NULL) {
+                        JANUS_LOG_WARN(worker->logger, "h2", "connection error: %s",
+                                       connection_error.message);
+                    }
+                } else if (janus_http_connection_serve(
+                               worker->listeners[index].server, worker->listeners[index].router,
+                               &io, peer, worker->logger, worker->limits, &connection_error) != 0 &&
+                           worker->logger != NULL) {
                     JANUS_LOG_WARN(worker->logger, "http", "connection error: %s",
                                    connection_error.message);
                 }
@@ -621,6 +650,19 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
                     janus_server_close_listeners(listeners, listener_index);
                     janus_net_shutdown();
                     return local_error.code != 0 ? local_error.code : -EIO;
+                }
+                {
+                    static const char *const alpn[] = {"h2", "http/1.1"};
+
+                    if (janus_tls_context_set_alpn(listeners[listener_index].tls, alpn, 2,
+                                                   &local_error) != 0) {
+                        JANUS_ERROR_SET(error, local_error.code, "failed to configure ALPN: %s",
+                                        local_error.message);
+                        janus_net_close(fd);
+                        janus_server_close_listeners(listeners, listener_index);
+                        janus_net_shutdown();
+                        return local_error.code != 0 ? local_error.code : -EIO;
+                    }
                 }
 #else
                 JANUS_ERROR_SET(error, -ENOTSUP, "TLS configuration requires a build with TLS=1");

@@ -85,9 +85,17 @@ int main(void) {
         {"h2: connection GOAWAY on error", test_h2_connection_goaway_on_error},
         {"h2: stream continuation", test_h2_connection_stream_continuation},
         {"h2: refused stream limit", test_h2_connection_refused_stream_limit},
+        {"h2: flow control", test_h2_connection_flow_control},
+        {"h2: initial window update", test_h2_connection_initial_window_update},
         {"h2: request headers", test_h2_request_from_headers},
         {"h2: request header rejection", test_h2_request_rejects_invalid_headers},
         {"h2: request pseudo-header rules", test_h2_request_pseudo_header_rules},
+        {"h2: response headers and data", test_h2_response_headers_and_data},
+        {"h2: response continuation and trailers", test_h2_response_continuation_and_trailers},
+        {"h2: response flow control", test_h2_response_flow_control},
+        {"h2: dispatch respond", test_h2_dispatch_respond},
+        {"h2: serve respond", test_h2_serve_respond},
+        {"h2: proxy upstream", test_connection_proxy_h2},
 #if defined(JANUS_TLS)
         {"tls: handshake and echo", test_tls_handshake},
 #endif

@@ -17,6 +17,7 @@
 #include "janus/core/error.h"
 #include "janus/core/log.h"
 #include "janus/core/mem_pool.h"
+#include "janus/http/h2_response.h"
 #include "janus/http/request.h"
 #include "janus/platform/io.h"
 
@@ -45,6 +46,21 @@ int janus_http_proxy_request(const janus_reverse_proxy_config_t *config,
                              janus_pool_t *client_pool, janus_buffer_t *client_output,
                              janus_logger_t *logger, int *status_out, bool *keep_alive_out,
                              bool *started_out, janus_error_t *error);
+
+/**
+ * janus_http_proxy_request_h2 - Forward a request and stream an HTTP/2 response.
+ * @client_hpack: connection HPACK encoder.
+ * @client_output: HTTP/2 frame output buffer.
+ * @stream_id: HTTP/2 stream id.
+ * @max_frame_size: peer-advertised maximum frame size.
+ *
+ * The upstream leg remains HTTP/1.1. Upstream HTTP/2 is not implemented.
+ */
+int janus_http_proxy_request_h2(const janus_reverse_proxy_config_t *config,
+                                const janus_http_request_t *request, const unsigned char *body,
+                                size_t body_length, const char *peer, janus_logger_t *logger,
+                                janus_h2_response_t *client_response, int *status_out,
+                                bool *keep_alive_out, bool *started_out, janus_error_t *error);
 
 /**
  * janus_http_proxy_set_runtime - Apply timeouts and pool limits from config.

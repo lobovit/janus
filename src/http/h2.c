@@ -618,6 +618,17 @@ int janus_h2_rst_stream_encode(janus_buffer_t *output, uint32_t stream_id, uint3
                                  sizeof(payload));
 }
 
+int janus_h2_window_update_encode(janus_buffer_t *output, uint32_t stream_id, uint32_t increment) {
+    unsigned char payload[4];
+
+    if (output == NULL || stream_id > 0x7fffffffu || increment == 0 || increment > 0x7fffffffu) {
+        return -EINVAL;
+    }
+    janus_h2_write_u32(payload, increment);
+    return janus_h2_append_frame(output, JANUS_H2_FRAME_WINDOW_UPDATE, 0, stream_id, payload,
+                                 sizeof(payload));
+}
+
 static int janus_h2_hpack_decode_int(const unsigned char *data, size_t length, size_t *position,
                                      unsigned prefix_bits, uint64_t *out) {
     uint8_t first;
