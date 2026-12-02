@@ -124,3 +124,36 @@ int test_poll_read_write(void) {
     janus_net_shutdown();
     return 0;
 }
+
+int test_net_connect_finish(void) {
+    janus_error_t err;
+    janus_socket_t listener = JANUS_INVALID_SOCKET;
+    janus_socket_t client = JANUS_INVALID_SOCKET;
+    janus_socket_t server = JANUS_INVALID_SOCKET;
+    janus_poll_entry_t entry;
+    char peer[64];
+    uint16_t port = 0;
+    int result;
+
+    janus_error_clear(&err);
+    JT_ASSERT_EQ_I64(janus_net_init(), 0);
+    JT_ASSERT_EQ_I64(janus_net_listen("127.0.0.1", 0, 4, &listener, &err), 0);
+    JT_ASSERT_EQ_I64(janus_net_local_port(listener, &port, &err), 0);
+    result = janus_net_connect("127.0.0.1", port, true, &client, &err);
+    JT_ASSERT(result == 0 || result == -EINPROGRESS);
+    if (result == -EINPROGRESS) {
+        entry = (janus_poll_entry_t){0};
+        entry.fd = client;
+        entry.want_write = true;
+        JT_ASSERT(janus_poll_wait(&entry, 1, 1000, &err) >= 1);
+        JT_ASSERT(entry.writable);
+    }
+    JT_ASSERT_EQ_I64(janus_net_connect_finish(client, &err), 0);
+    JT_ASSERT_EQ_I64(janus_net_accept(listener, &server, peer, sizeof(peer), &err), 0);
+
+    janus_net_close(client);
+    janus_net_close(server);
+    janus_net_close(listener);
+    janus_net_shutdown();
+    return 0;
+}

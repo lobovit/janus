@@ -18,6 +18,7 @@ int main(void) {
         {"buffer: overflow", test_buffer_overflow},
         {"net/io: loopback", test_net_listen_connect},
         {"net/io: poll readiness", test_poll_read_write},
+        {"net/io: connect finish", test_net_connect_finish},
         {"thread: mutex", test_thread_mutex},
         {"deadline: basic", test_deadline_basic},
         {"http headers: basic", test_http_headers_basic},

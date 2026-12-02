@@ -113,6 +113,15 @@ int janus_net_connect(const char *host, uint16_t port, bool nonblocking, janus_s
 int janus_net_wait_connected(janus_socket_t fd, uint32_t timeout_ms, janus_error_t *err);
 
 /**
+ * janus_net_connect_finish - Check a non-blocking connect after readiness.
+ * @fd: socket returned by janus_net_connect with -EINPROGRESS.
+ * @err: optional error context.
+ *
+ * Return: 0 when connected, or a negative errno from SO_ERROR.
+ */
+int janus_net_connect_finish(janus_socket_t fd, janus_error_t *err);
+
+/**
  * janus_net_local_port - Read the local port bound to @fd.
  */
 int janus_net_local_port(janus_socket_t fd, uint16_t *out_port, janus_error_t *err);
