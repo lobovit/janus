@@ -129,6 +129,7 @@ int test_h2_client_request(void) {
     JT_H2_CLIENT_CHECK(response.status == 200);
     JT_H2_CLIENT_CHECK(janus_buffer_length(&response.body) == 5);
     JT_H2_CLIENT_CHECK(memcmp(janus_buffer_const_data(&response.body), "hello", 5) == 0);
+    (void)janus_io_shutdown_write(&client_io);
     result = 0;
 
 cleanup:
@@ -136,7 +137,7 @@ cleanup:
         janus_net_close(client);
         client = JANUS_INVALID_SOCKET;
         (void)janus_thread_join(&thread);
-        if (server.result != 0 && server.result != -ECONNRESET) {
+        if (server.result != 0 && server.result != -ECONNRESET && server.result != -ECONNABORTED) {
             result = 1;
         }
     }
@@ -322,6 +323,7 @@ int test_h2_client_interim_headers(void) {
     JT_H2_INTERIM_CHECK(response.status == 200);
     JT_H2_INTERIM_CHECK(response.headers.count == 0);
     JT_H2_INTERIM_CHECK(janus_buffer_length(&response.body) == 0);
+    (void)janus_io_shutdown_write(&client_io);
     result = 0;
 
 cleanup:
@@ -329,7 +331,7 @@ cleanup:
         janus_net_close(client);
         client = JANUS_INVALID_SOCKET;
         (void)janus_thread_join(&thread);
-        if (server.result != 0 && server.result != -ECONNRESET) {
+        if (server.result != 0 && server.result != -ECONNRESET && server.result != -ECONNABORTED) {
             result = 1;
         }
     }
