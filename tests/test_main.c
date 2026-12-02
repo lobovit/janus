@@ -104,6 +104,7 @@ int main(void) {
         {"h2: client request", test_h2_client_request},
         {"h2: client interim headers", test_h2_client_interim_headers},
         {"h2: proxy upstream", test_connection_proxy_h2},
+        {"proxy: async upstream headers", test_connection_proxy_async},
         {"h2: proxy h2c upstream", test_connection_proxy_h2c},
 #if defined(JANUS_TLS)
         {"tls: handshake and echo", test_tls_handshake},

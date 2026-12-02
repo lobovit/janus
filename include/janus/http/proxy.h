@@ -63,6 +63,34 @@ int janus_http_proxy_request_h2(const janus_reverse_proxy_config_t *config,
                                 janus_h2_response_t *client_response, int *status_out,
                                 bool *keep_alive_out, bool *started_out, janus_error_t *error);
 
+typedef struct janus_proxy_async janus_proxy_async_t;
+
+typedef struct janus_proxy_async_response {
+    int status;
+    const janus_http_headers_t *headers;
+    enum janus_http_version version;
+    bool chunked;
+    bool has_content_length;
+    uint64_t content_length;
+    bool keep_alive;
+} janus_proxy_async_response_t;
+
+janus_proxy_async_t *janus_proxy_async_create(const janus_reverse_proxy_config_t *config,
+                                              const janus_http_request_t *request,
+                                              const unsigned char *body, size_t body_length,
+                                              const janus_http_headers_t *trailers,
+                                              const char *peer, bool client_tls, janus_pool_t *pool,
+                                              janus_logger_t *logger, janus_error_t *error);
+void janus_proxy_async_destroy(janus_proxy_async_t *async);
+janus_socket_t janus_proxy_async_fd(const janus_proxy_async_t *async);
+bool janus_proxy_async_want_read(const janus_proxy_async_t *async);
+bool janus_proxy_async_want_write(const janus_proxy_async_t *async);
+int janus_proxy_async_step(janus_proxy_async_t *async, bool readable, bool writable,
+                           janus_error_t *error);
+bool janus_proxy_async_headers_ready(const janus_proxy_async_t *async);
+bool janus_proxy_async_response(const janus_proxy_async_t *async,
+                                janus_proxy_async_response_t *response);
+
 /**
  * janus_http_proxy_set_runtime - Apply timeouts and pool limits from config.
  * @config: loaded configuration; NULL restores defaults.

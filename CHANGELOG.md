@@ -56,8 +56,8 @@ pre-1.0 convention that breaking changes bump the minor version.
   interest and readiness flags, replacing the server-private listener poll.
 - Non-blocking HTTP/2 connection serving with a poll-based read/write loop,
   partial output flushing, configurable idle timeout and bounded output queue.
-- Non-blocking connect completion (`janus_net_connect_finish`) for upstream
-  event-loop integration.
+- Non-blocking connect completion (`janus_net_connect_finish`) and the first
+  async proxy state machine for connect, request send and response headers.
 - Initial black-box Python integration suite for HTTP/1.1, reverse proxy, admin
   and optional h2c, run separately via `make integration`.
 - Linux and Windows CI, ASan/UBSan coverage, clang-tidy/static analysis and

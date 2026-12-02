@@ -116,6 +116,7 @@ int test_h2_serve_idle_timeout(void);
 int test_h2_client_request(void);
 int test_h2_client_interim_headers(void);
 int test_connection_proxy_h2(void);
+int test_connection_proxy_async(void);
 int test_connection_proxy_h2c(void);
 
 #if defined(JANUS_TLS)
