@@ -18,6 +18,7 @@ typedef struct janus_h2_dispatch_stream {
     janus_buffer_t block;
     janus_buffer_t body;
     janus_h2_response_t response;
+    janus_proxy_async_t *async_proxy;
     janus_http_request_t request;
     const janus_handler_config_t *handler;
     bool headers_decoded;
@@ -26,6 +27,7 @@ typedef struct janus_h2_dispatch_stream {
     bool header_end_stream;
     bool trailers_end_stream;
     bool response_initialized;
+    bool async_headers_sent;
     janus_http_headers_t trailers;
     bool trailers_initialized;
 } janus_h2_dispatch_stream_t;
@@ -58,6 +60,9 @@ static janus_h2_dispatch_stream_t *janus_h2_dispatch_find(janus_h2_dispatch_t *d
 static void janus_h2_dispatch_remove(janus_h2_dispatch_t *dispatch, size_t index) {
     janus_h2_dispatch_stream_t *stream = &dispatch->streams[index];
 
+    if (stream->async_proxy != NULL) {
+        janus_proxy_async_destroy(stream->async_proxy);
+    }
     if (stream->response_initialized) {
         janus_h2_response_destroy(&stream->response);
     }
@@ -243,6 +248,16 @@ static int janus_h2_dispatch_proxy(janus_h2_dispatch_t *dispatch,
         }
         stream->response_initialized = true;
     }
+    janus_error_clear(error);
+    stream->async_proxy = janus_proxy_async_create(
+        &stream->handler->as.reverse_proxy, &stream->request, body_length != 0 ? body : NULL,
+        body_length, stream->trailers_initialized ? &stream->trailers : NULL, NULL,
+        stream->request.scheme_len == 5 && memcmp(stream->request.scheme, "https", 5) == 0,
+        stream->pool, NULL, error);
+    if (stream->async_proxy != NULL) {
+        return 0;
+    }
+    janus_error_clear(error);
     result = janus_http_proxy_request_h2(
         &stream->handler->as.reverse_proxy, &stream->request, body_length != 0 ? body : NULL,
         body_length, stream->trailers_initialized ? &stream->trailers : NULL, NULL, NULL,
@@ -545,6 +560,151 @@ void janus_h2_dispatch_reset(void *user, uint32_t stream_id) {
         }
     }
 }
+size_t janus_h2_dispatch_proxy_count(const janus_h2_dispatch_t *dispatch) {
+    size_t index;
+    size_t count = 0;
+
+    if (dispatch == NULL) {
+        return 0;
+    }
+    for (index = 0; index < dispatch->stream_count; index++) {
+        if (dispatch->streams[index].async_proxy != NULL) {
+            count++;
+        }
+    }
+    return count;
+}
+
+size_t janus_h2_dispatch_proxy_events(const janus_h2_dispatch_t *dispatch,
+                                      janus_h2_dispatch_proxy_event_t *events, size_t capacity) {
+    size_t index;
+    size_t count = 0;
+
+    if (dispatch == NULL || events == NULL) {
+        return 0;
+    }
+    for (index = 0; index < dispatch->stream_count; index++) {
+        const janus_h2_dispatch_stream_t *stream = &dispatch->streams[index];
+
+        if (stream->async_proxy == NULL) {
+            continue;
+        }
+        if (count >= capacity) {
+            break;
+        }
+        events[count].stream_id = stream->stream_id;
+        events[count].fd = janus_proxy_async_fd(stream->async_proxy);
+        events[count].want_read = janus_proxy_async_want_read(stream->async_proxy);
+        events[count].want_write = janus_proxy_async_want_write(stream->async_proxy);
+        count++;
+    }
+    return count;
+}
+
+int janus_h2_dispatch_proxy_step(janus_h2_dispatch_t *dispatch, uint32_t stream_id, bool readable,
+                                 bool writable, janus_buffer_t *output, janus_error_t *error) {
+    janus_h2_dispatch_stream_t *stream;
+    int result;
+
+    if (dispatch == NULL || output == NULL) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid async dispatch step arguments");
+        return -EINVAL;
+    }
+    stream = janus_h2_dispatch_find(dispatch, stream_id);
+    if (stream == NULL || stream->async_proxy == NULL) {
+        return 0;
+    }
+    result = janus_proxy_async_step(stream->async_proxy, readable, writable, error);
+    if (result != 0) {
+        if (!stream->async_headers_sent) {
+            int status = result == -ETIMEDOUT
+                             ? 504
+                             : (result == -ENOTSUP ? 501 : (result == -EHOSTUNREACH ? 503 : 502));
+
+            janus_proxy_async_destroy(stream->async_proxy);
+            stream->async_proxy = NULL;
+            stream->proxy_pending = false;
+            return janus_h2_dispatch_send_response(
+                dispatch, stream, status, "upstream failure\n", 17,
+                stream->request.method == JANUS_HTTP_METHOD_HEAD, output, error);
+        }
+        janus_proxy_async_destroy(stream->async_proxy);
+        stream->async_proxy = NULL;
+        stream->proxy_pending = false;
+        stream->responded = true;
+        return 0;
+    }
+
+    if (!stream->async_headers_sent && janus_proxy_async_headers_ready(stream->async_proxy)) {
+        bool started = false;
+
+        result = janus_proxy_async_send_h2_headers(stream->async_proxy, &stream->response,
+                                                   stream->request.method == JANUS_HTTP_METHOD_HEAD,
+                                                   &started, error);
+        if (result != 0) {
+            janus_proxy_async_destroy(stream->async_proxy);
+            stream->async_proxy = NULL;
+            stream->proxy_pending = false;
+            if (!started) {
+                return janus_h2_dispatch_send_response(
+                    dispatch, stream, 502, "upstream failure\n", 17,
+                    stream->request.method == JANUS_HTTP_METHOD_HEAD, output, error);
+            }
+            stream->responded = true;
+            return 0;
+        }
+        stream->async_headers_sent = true;
+        stream->responded = true;
+        {
+            janus_proxy_async_response_t proxy_response;
+
+            janus_metrics_record_request(
+                janus_proxy_async_response(stream->async_proxy, &proxy_response)
+                    ? proxy_response.status
+                    : 200);
+        }
+    }
+
+    for (;;) {
+        unsigned char chunk[8192];
+        size_t produced = 0;
+        bool done = false;
+
+        result = janus_proxy_async_read_body(stream->async_proxy, chunk, sizeof(chunk), &produced,
+                                             &done, error);
+        if (result != 0) {
+            janus_proxy_async_destroy(stream->async_proxy);
+            stream->async_proxy = NULL;
+            stream->proxy_pending = false;
+            stream->responded = true;
+            return 0;
+        }
+        if (produced != 0 && !stream->response.ended) {
+            result = janus_h2_response_write_data(&stream->response, chunk, produced, false, error);
+            if (result != 0) {
+                janus_proxy_async_destroy(stream->async_proxy);
+                stream->async_proxy = NULL;
+                stream->proxy_pending = false;
+                stream->responded = true;
+                return result;
+            }
+        }
+        if (done) {
+            if (!stream->response.ended) {
+                result = janus_proxy_async_end_h2(stream->async_proxy, &stream->response, error);
+            }
+            janus_proxy_async_destroy(stream->async_proxy);
+            stream->async_proxy = NULL;
+            stream->proxy_pending = false;
+            stream->responded = true;
+            return result;
+        }
+        if (produced == 0) {
+            break;
+        }
+    }
+    return 0;
+}
 janus_h2_dispatch_t *janus_h2_dispatch_create(const janus_router_t *router,
                                               janus_h2_connection_t *connection,
                                               const janus_http_limits_t *limits,
@@ -582,6 +742,9 @@ void janus_h2_dispatch_destroy(janus_h2_dispatch_t *dispatch) {
         return;
     }
     for (index = 0; index < dispatch->stream_count; index++) {
+        if (dispatch->streams[index].async_proxy != NULL) {
+            janus_proxy_async_destroy(dispatch->streams[index].async_proxy);
+        }
         if (dispatch->streams[index].response_initialized) {
             janus_h2_response_destroy(&dispatch->streams[index].response);
         }

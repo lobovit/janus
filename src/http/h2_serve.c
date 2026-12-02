@@ -11,6 +11,7 @@
 #include "janus/platform/poll.h"
 
 #define JANUS_H2_SERVE_MAX_OUTPUT (16u * 1024u * 1024u)
+#define JANUS_H2_SERVE_MAX_PROXY_EVENTS 128u
 
 static int janus_h2_serve_flush(janus_io_t *io, janus_buffer_t *output, bool *would_block,
                                 bool *progress, janus_error_t *error) {
@@ -154,12 +155,20 @@ int janus_h2_serve_prefix(const janus_router_t *router, janus_io_t *io, const ch
 
     while (connection.state != JANUS_H2_CONN_CLOSED && connection.state != JANUS_H2_CONN_ERROR &&
            (read_open || janus_buffer_length(&output) != 0)) {
-        janus_poll_entry_t entry;
+        janus_poll_entry_t entries[JANUS_H2_SERVE_MAX_PROXY_EVENTS + 1u];
+        janus_h2_dispatch_proxy_event_t proxy_events[JANUS_H2_SERVE_MAX_PROXY_EVENTS];
+        size_t proxy_count;
+        size_t entry_count;
+        size_t index;
         janus_error_t poll_error;
         bool wrote = false;
         int polled;
         int timeout_ms;
 
+        proxy_count = janus_h2_dispatch_proxy_count(dispatch);
+        if (proxy_count > JANUS_H2_SERVE_MAX_PROXY_EVENTS) {
+            proxy_count = JANUS_H2_SERVE_MAX_PROXY_EVENTS;
+        }
         if (connection.settings_acked && settings_armed) {
             janus_deadline_clear(&settings_deadline);
             settings_armed = false;
@@ -180,18 +189,32 @@ int janus_h2_serve_prefix(const janus_router_t *router, janus_io_t *io, const ch
             }
             break;
         }
-        if (idle_deadline.active && janus_deadline_expired(&idle_deadline)) {
+        if (proxy_count == 0 && idle_deadline.active && janus_deadline_expired(&idle_deadline)) {
             break;
         }
 
-        entry = (janus_poll_entry_t){0};
-        entry.fd = io->fd;
-        entry.want_read = read_open;
-        entry.want_write = janus_buffer_length(&output) != 0;
+        entries[0] = (janus_poll_entry_t){0};
+        entries[0].fd = io->fd;
+        entries[0].want_read = read_open;
+        entries[0].want_write = janus_buffer_length(&output) != 0;
+        entry_count = 1;
+        if (proxy_count != 0) {
+            size_t event_count = janus_h2_dispatch_proxy_events(dispatch, proxy_events,
+                                                                JANUS_H2_SERVE_MAX_PROXY_EVENTS);
+
+            for (index = 0; index < event_count; index++) {
+                entries[entry_count] = (janus_poll_entry_t){0};
+                entries[entry_count].fd = proxy_events[index].fd;
+                entries[entry_count].want_read = proxy_events[index].want_read;
+                entries[entry_count].want_write = proxy_events[index].want_write;
+                entry_count++;
+            }
+            proxy_count = entry_count - 1u;
+        }
         timeout_ms =
             janus_h2_serve_wait_timeout(settings_armed ? &settings_deadline : NULL, &idle_deadline);
         janus_error_clear(&poll_error);
-        polled = janus_poll_wait(&entry, 1, timeout_ms, &poll_error);
+        polled = janus_poll_wait(entries, entry_count, timeout_ms, &poll_error);
         if (polled < 0) {
             JANUS_ERROR_SET(error, polled, "HTTP/2 poll failed: %s", poll_error.message);
             result = polled;
@@ -200,11 +223,11 @@ int janus_h2_serve_prefix(const janus_router_t *router, janus_io_t *io, const ch
         if (polled == 0) {
             continue;
         }
-        if (entry.error && !entry.readable) {
+        if (entries[0].error && !entries[0].readable) {
             read_open = false;
         }
 
-        if (read_open && entry.readable) {
+        if (read_open && entries[0].readable) {
             for (;;) {
                 unsigned char scratch[4096];
                 size_t bytes_read = 0;
@@ -238,7 +261,26 @@ int janus_h2_serve_prefix(const janus_router_t *router, janus_io_t *io, const ch
             break;
         }
 
-        if (janus_buffer_length(&output) != 0 || entry.writable) {
+        for (index = 0; index < proxy_count; index++) {
+            if (!entries[index + 1u].readable && !entries[index + 1u].writable &&
+                !entries[index + 1u].error) {
+                continue;
+            }
+            result = janus_h2_dispatch_proxy_step(
+                dispatch, proxy_events[index].stream_id, entries[index + 1u].readable,
+                entries[index + 1u].writable || entries[index + 1u].error, &output, error);
+            if (result != 0) {
+                break;
+            }
+            if (idle_timeout_ms != 0) {
+                janus_deadline_set_ms(&idle_deadline, idle_timeout_ms);
+            }
+        }
+        if (result != 0) {
+            break;
+        }
+
+        if (janus_buffer_length(&output) != 0 || entries[0].writable) {
             bool would_block = false;
 
             result = janus_h2_serve_flush(io, &output, &would_block, &wrote, error);

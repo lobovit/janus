@@ -2422,6 +2422,79 @@ const janus_http_headers_t *janus_proxy_async_trailers(const janus_proxy_async_t
     }
     return janus_http_body_trailers(&async->decoder);
 }
+int janus_proxy_async_send_h2_headers(janus_proxy_async_t *async, janus_h2_response_t *response,
+                                      bool head_only, bool *started_out, janus_error_t *error) {
+    janus_proxy_client_t client;
+
+    if (async == NULL || response == NULL || started_out == NULL) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid async H2 response arguments");
+        return -EINVAL;
+    }
+    memset(&client, 0, sizeof(client));
+    client.h2 = response;
+    client.head_only = head_only;
+    client.pool = async->pool;
+    return janus_proxy_begin_h2(&async->meta, &client, started_out, error);
+}
+
+int janus_proxy_async_end_h2(janus_proxy_async_t *async, janus_h2_response_t *response,
+                             janus_error_t *error) {
+    const janus_http_headers_t *trailers;
+    janus_h2_header_field_t *fields = NULL;
+    size_t count = 0;
+    size_t index = 0;
+    const janus_http_header_t *header;
+    int result;
+
+    if (async == NULL || response == NULL) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid async H2 end arguments");
+        return -EINVAL;
+    }
+    trailers = janus_proxy_async_trailers(async);
+    if (trailers != NULL) {
+        for (header = trailers->head; header != NULL; header = header->next) {
+            if (!janus_proxy_header_skip(header->name, header->name_len) &&
+                !janus_proxy_nominated(trailers, header->name, header->name_len)) {
+                count++;
+            }
+        }
+    }
+    if (count != 0) {
+        fields = (janus_h2_header_field_t *)calloc(count, sizeof(*fields));
+        if (fields == NULL) {
+            JANUS_ERROR_SET(error, -ENOMEM, "out of memory copying async trailers");
+            return -ENOMEM;
+        }
+        for (header = trailers->head; header != NULL; header = header->next) {
+            char *name;
+            size_t name_index;
+
+            if (janus_proxy_header_skip(header->name, header->name_len) ||
+                janus_proxy_nominated(trailers, header->name, header->name_len)) {
+                continue;
+            }
+            name = (char *)janus_pool_alloc(async->pool, header->name_len);
+            if (name == NULL) {
+                free(fields);
+                JANUS_ERROR_SET(error, -ENOMEM, "out of memory copying async trailer name");
+                return -ENOMEM;
+            }
+            for (name_index = 0; name_index < header->name_len; name_index++) {
+                unsigned char ch = (unsigned char)header->name[name_index];
+
+                name[name_index] = (char)(ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch);
+            }
+            fields[index].name = name;
+            fields[index].name_len = header->name_len;
+            fields[index].value = header->value;
+            fields[index].value_len = header->value_len;
+            index++;
+        }
+    }
+    result = janus_h2_response_end(response, fields, count, error);
+    free(fields);
+    return result;
+}
 static int janus_proxy_health_probe(const janus_upstream_config_t *upstream, const char *uri,
                                     size_t uri_len, uint32_t timeout_ms, janus_error_t *error) {
     char connect_host[256];

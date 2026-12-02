@@ -56,6 +56,8 @@ pre-1.0 convention that breaking changes bump the minor version.
   interest and readiness flags, replacing the server-private listener poll.
 - Non-blocking HTTP/2 connection serving with a poll-based read/write loop,
   partial output flushing, configurable idle timeout and bounded output queue.
+- Async proxy integration into HTTP/2 dispatch, allowing concurrent upstream
+  HTTP/1.1 requests over one multiplexed downstream H2 connection.
 - Non-blocking connect completion (`janus_net_connect_finish`) and the first
   async proxy state machine for connect, request send, response headers and
   fixed/chunked/close-delimited body streaming.
