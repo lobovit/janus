@@ -52,6 +52,21 @@ typedef struct janus_h2_header_field {
     size_t value_len;
 } janus_h2_header_field_t;
 
+typedef struct janus_h2_settings {
+    uint32_t header_table_size;
+    uint32_t max_concurrent_streams;
+    uint32_t initial_window_size;
+    uint32_t max_frame_size;
+    uint32_t max_header_list_size;
+    bool enable_push;
+    bool has_header_table_size;
+    bool has_max_concurrent_streams;
+    bool has_initial_window_size;
+    bool has_max_frame_size;
+    bool has_max_header_list_size;
+    bool has_enable_push;
+} janus_h2_settings_t;
+
 typedef struct janus_h2_hpack_context janus_h2_hpack_context_t;
 
 bool janus_h2_preface_matches(const unsigned char *data, size_t length);
@@ -61,6 +76,11 @@ int janus_h2_frame_header_parse(const unsigned char *data, size_t length, uint32
 int janus_h2_frame_header_encode(const janus_h2_frame_header_t *header, unsigned char out[9]);
 int janus_h2_hpack_context_init(janus_h2_hpack_context_t **out, size_t max_size);
 void janus_h2_hpack_context_destroy(janus_h2_hpack_context_t *context);
+void janus_h2_settings_defaults(janus_h2_settings_t *settings);
+int janus_h2_settings_parse(const unsigned char *payload, size_t length,
+                            janus_h2_settings_t *settings);
+int janus_h2_settings_encode(const janus_h2_settings_t *settings, janus_buffer_t *output);
+
 int janus_h2_hpack_decode_context(janus_h2_hpack_context_t *context, const unsigned char *data,
                                   size_t length, janus_h2_header_field_t *fields, size_t capacity,
                                   size_t *count, size_t *consumed, size_t max_header_list);

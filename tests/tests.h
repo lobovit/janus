@@ -88,6 +88,7 @@ int test_h2_hpack_dynamic(void);
 int test_h2_hpack_rfc7541(void);
 int test_h2_hpack_limits(void);
 int test_h2_hpack_encode_context(void);
+int test_h2_settings(void);
 
 #if defined(JANUS_TLS)
 int test_tls_handshake(void);

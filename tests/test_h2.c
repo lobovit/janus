@@ -208,3 +208,48 @@ int test_h2_hpack_encode_context(void) {
     janus_h2_hpack_context_destroy(encoder);
     return 0;
 }
+
+int test_h2_settings(void) {
+    static const unsigned char payload[] = {
+        0x00, 0x01, 0x00, 0x00, 0x10, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01,
+        0x00, 0x03, 0x00, 0x00, 0x00, 0x80, 0x00, 0x04, 0x00, 0x00, 0xff, 0xff,
+        0x00, 0x05, 0x00, 0x00, 0x40, 0x00, 0x00, 0x06, 0x00, 0x00, 0x80, 0x00,
+    };
+    static const unsigned char bad_frame[] = {0x00, 0x05, 0x00, 0x00, 0x00, 0x64};
+    janus_h2_settings_t settings;
+    janus_h2_settings_t parsed;
+    janus_buffer_t encoded;
+
+    janus_h2_settings_defaults(&settings);
+    JT_ASSERT_EQ_U64(settings.header_table_size, 4096);
+    JT_ASSERT_EQ_U64(settings.initial_window_size, 65535);
+    JT_ASSERT_EQ_U64(settings.max_frame_size, 16384);
+    JT_ASSERT(!settings.has_enable_push);
+
+    JT_ASSERT_EQ_I64(janus_h2_settings_parse(payload, sizeof(payload), &parsed), 0);
+    JT_ASSERT(parsed.has_header_table_size);
+    JT_ASSERT_EQ_U64(parsed.header_table_size, 4096);
+    JT_ASSERT(parsed.has_enable_push);
+    JT_ASSERT(parsed.enable_push);
+    JT_ASSERT(parsed.has_max_concurrent_streams);
+    JT_ASSERT_EQ_U64(parsed.max_concurrent_streams, 128);
+    JT_ASSERT(parsed.has_initial_window_size);
+    JT_ASSERT_EQ_U64(parsed.initial_window_size, 65535);
+    JT_ASSERT(parsed.has_max_frame_size);
+    JT_ASSERT_EQ_U64(parsed.max_frame_size, 16384);
+    JT_ASSERT(parsed.has_max_header_list_size);
+    JT_ASSERT_EQ_U64(parsed.max_header_list_size, 32768);
+
+    JT_ASSERT_EQ_I64(janus_buffer_init(&encoded, 64), 0);
+    JT_ASSERT_EQ_I64(janus_h2_settings_encode(&parsed, &encoded), 0);
+    JT_ASSERT_EQ_U64(janus_buffer_length(&encoded), sizeof(payload));
+    JT_ASSERT_EQ_I64(janus_h2_settings_parse(janus_buffer_const_data(&encoded),
+                                             janus_buffer_length(&encoded), &settings),
+                     0);
+    JT_ASSERT_EQ_U64(settings.max_concurrent_streams, 128);
+    janus_buffer_free(&encoded);
+
+    JT_ASSERT_EQ_I64(janus_h2_settings_parse(bad_frame, sizeof(bad_frame), &parsed), -EINVAL);
+    JT_ASSERT_EQ_I64(janus_h2_settings_parse(payload, sizeof(payload) - 1u, &parsed), -EINVAL);
+    return 0;
+}

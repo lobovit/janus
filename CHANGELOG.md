@@ -35,7 +35,7 @@ pre-1.0 convention that breaking changes bump the minor version.
 - Admin `/metrics` and `/healthz` endpoints with request, connection, byte and
   upstream-error counters.
 - HTTP/2 foundation: frame-header codec, HPACK static/dynamic tables and
-  Huffman encoding/decoding, RFC 7541 vectors, and an HPACK fuzz target. No
-  ALPN, h2c, multiplexing or connection wiring yet.
+  Huffman encoding/decoding, RFC 7541 vectors, SETTINGS parsing/encoding and
+  an HPACK fuzz target. No ALPN, h2c, multiplexing or connection wiring yet.
 - Linux and Windows CI, ASan/UBSan coverage, clang-tidy/static analysis and
   libFuzzer smoke targets.

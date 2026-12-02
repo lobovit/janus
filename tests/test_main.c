@@ -76,6 +76,7 @@ int main(void) {
         {"h2: hpack RFC 7541 vectors", test_h2_hpack_rfc7541},
         {"h2: hpack limits", test_h2_hpack_limits},
         {"h2: hpack context encode", test_h2_hpack_encode_context},
+        {"h2: settings", test_h2_settings},
 #if defined(JANUS_TLS)
         {"tls: handshake and echo", test_tls_handshake},
 #endif

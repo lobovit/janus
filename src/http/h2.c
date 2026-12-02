@@ -314,6 +314,139 @@ int janus_h2_frame_header_encode(const janus_h2_frame_header_t *header, unsigned
     return 0;
 }
 
+enum {
+    JANUS_H2_SETTINGS_HEADER_TABLE_SIZE = 0x1,
+    JANUS_H2_SETTINGS_ENABLE_PUSH = 0x2,
+    JANUS_H2_SETTINGS_MAX_CONCURRENT_STREAMS = 0x3,
+    JANUS_H2_SETTINGS_INITIAL_WINDOW_SIZE = 0x4,
+    JANUS_H2_SETTINGS_MAX_FRAME_SIZE = 0x5,
+    JANUS_H2_SETTINGS_MAX_HEADER_LIST_SIZE = 0x6,
+    JANUS_H2_SETTINGS_ENTRY_SIZE = 6,
+    JANUS_H2_DEFAULT_MAX_FRAME_SIZE = 16384,
+    JANUS_H2_MAX_WINDOW = 0x7fffffffu,
+};
+
+void janus_h2_settings_defaults(janus_h2_settings_t *settings) {
+    if (settings == NULL) {
+        return;
+    }
+    memset(settings, 0, sizeof(*settings));
+    settings->header_table_size = 4096;
+    settings->max_concurrent_streams = UINT32_MAX;
+    settings->initial_window_size = 65535;
+    settings->max_frame_size = JANUS_H2_DEFAULT_MAX_FRAME_SIZE;
+    settings->max_header_list_size = 65536;
+    settings->enable_push = false;
+}
+
+int janus_h2_settings_parse(const unsigned char *payload, size_t length,
+                            janus_h2_settings_t *settings) {
+    size_t position;
+
+    if (settings == NULL || (length != 0 && payload == NULL) ||
+        length % JANUS_H2_SETTINGS_ENTRY_SIZE != 0) {
+        return -EINVAL;
+    }
+    janus_h2_settings_defaults(settings);
+
+    for (position = 0; position < length; position += JANUS_H2_SETTINGS_ENTRY_SIZE) {
+        uint16_t identifier =
+            (uint16_t)(((uint16_t)payload[position] << 8) | (uint16_t)payload[position + 1u]);
+        uint32_t value = ((uint32_t)payload[position + 2u] << 24) |
+                         ((uint32_t)payload[position + 3u] << 16) |
+                         ((uint32_t)payload[position + 4u] << 8) | (uint32_t)payload[position + 5u];
+
+        switch (identifier) {
+            case JANUS_H2_SETTINGS_HEADER_TABLE_SIZE:
+                settings->header_table_size = value;
+                settings->has_header_table_size = true;
+                break;
+            case JANUS_H2_SETTINGS_ENABLE_PUSH:
+                if (value > 1u) {
+                    return -EINVAL;
+                }
+                settings->enable_push = value != 0;
+                settings->has_enable_push = true;
+                break;
+            case JANUS_H2_SETTINGS_MAX_CONCURRENT_STREAMS:
+                settings->max_concurrent_streams = value;
+                settings->has_max_concurrent_streams = true;
+                break;
+            case JANUS_H2_SETTINGS_INITIAL_WINDOW_SIZE:
+                if (value > JANUS_H2_MAX_WINDOW) {
+                    return -EINVAL;
+                }
+                settings->initial_window_size = value;
+                settings->has_initial_window_size = true;
+                break;
+            case JANUS_H2_SETTINGS_MAX_FRAME_SIZE:
+                if (value < JANUS_H2_DEFAULT_MAX_FRAME_SIZE || value > 0xffffffu) {
+                    return -EINVAL;
+                }
+                settings->max_frame_size = value;
+                settings->has_max_frame_size = true;
+                break;
+            case JANUS_H2_SETTINGS_MAX_HEADER_LIST_SIZE:
+                settings->max_header_list_size = value;
+                settings->has_max_header_list_size = true;
+                break;
+            default:
+                break;
+        }
+    }
+    return 0;
+}
+
+static int janus_h2_settings_append(janus_buffer_t *output, uint16_t identifier, uint32_t value) {
+    unsigned char entry[JANUS_H2_SETTINGS_ENTRY_SIZE];
+
+    entry[0] = (unsigned char)(identifier >> 8);
+    entry[1] = (unsigned char)identifier;
+    entry[2] = (unsigned char)(value >> 24);
+    entry[3] = (unsigned char)(value >> 16);
+    entry[4] = (unsigned char)(value >> 8);
+    entry[5] = (unsigned char)value;
+    return janus_buffer_append(output, entry, sizeof(entry));
+}
+
+int janus_h2_settings_encode(const janus_h2_settings_t *settings, janus_buffer_t *output) {
+    int result;
+
+    if (settings == NULL || output == NULL) {
+        return -EINVAL;
+    }
+    if (settings->has_initial_window_size && settings->initial_window_size > JANUS_H2_MAX_WINDOW) {
+        return -EINVAL;
+    }
+    if (settings->has_max_frame_size &&
+        (settings->max_frame_size < JANUS_H2_DEFAULT_MAX_FRAME_SIZE ||
+         settings->max_frame_size > 0xffffffu)) {
+        return -EINVAL;
+    }
+
+#define JANUS_H2_SETTINGS_WRITE(flag, id, field)                                                   \
+    do {                                                                                           \
+        if (settings->flag) {                                                                      \
+            result = janus_h2_settings_append(output, id, settings->field);                        \
+            if (result != 0) {                                                                     \
+                return result;                                                                     \
+            }                                                                                      \
+        }                                                                                          \
+    } while (0)
+
+    JANUS_H2_SETTINGS_WRITE(has_header_table_size, JANUS_H2_SETTINGS_HEADER_TABLE_SIZE,
+                            header_table_size);
+    JANUS_H2_SETTINGS_WRITE(has_enable_push, JANUS_H2_SETTINGS_ENABLE_PUSH, enable_push);
+    JANUS_H2_SETTINGS_WRITE(has_max_concurrent_streams, JANUS_H2_SETTINGS_MAX_CONCURRENT_STREAMS,
+                            max_concurrent_streams);
+    JANUS_H2_SETTINGS_WRITE(has_initial_window_size, JANUS_H2_SETTINGS_INITIAL_WINDOW_SIZE,
+                            initial_window_size);
+    JANUS_H2_SETTINGS_WRITE(has_max_frame_size, JANUS_H2_SETTINGS_MAX_FRAME_SIZE, max_frame_size);
+    JANUS_H2_SETTINGS_WRITE(has_max_header_list_size, JANUS_H2_SETTINGS_MAX_HEADER_LIST_SIZE,
+                            max_header_list_size);
+#undef JANUS_H2_SETTINGS_WRITE
+    return 0;
+}
 static int janus_h2_hpack_decode_int(const unsigned char *data, size_t length, size_t *position,
                                      unsigned prefix_bits, uint64_t *out) {
     uint8_t first;
