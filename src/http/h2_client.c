@@ -232,6 +232,96 @@ static int janus_h2_client_apply_headers(const janus_h2_header_field_t *decoded,
     return 0;
 }
 
+static int janus_h2_client_send_body(janus_io_t *io, janus_buffer_t *outgoing,
+                                     const unsigned char *body, size_t body_length,
+                                     size_t *body_offset, const janus_http_headers_t *trailers,
+                                     bool *request_done, int64_t *connection_window,
+                                     int64_t *stream_window, janus_h2_hpack_context_t *encoder,
+                                     janus_buffer_t *block, janus_pool_t *pool,
+                                     janus_error_t *error) {
+    size_t offset = *body_offset;
+
+    while (offset < body_length) {
+        size_t chunk = body_length - offset;
+        int64_t available =
+            *connection_window < *stream_window ? *connection_window : *stream_window;
+        bool end_stream;
+        uint8_t flags;
+        int result;
+
+        if (available <= 0) {
+            break;
+        }
+        if ((int64_t)chunk > available) {
+            chunk = (size_t)available;
+        }
+        if (chunk > JANUS_H2_CLIENT_MAX_FRAME) {
+            chunk = JANUS_H2_CLIENT_MAX_FRAME;
+        }
+        end_stream = offset + chunk == body_length && (trailers == NULL || trailers->count == 0);
+        flags = end_stream ? JANUS_H2_FLAG_END_STREAM : 0;
+        result = janus_h2_client_append_frame(outgoing, JANUS_H2_FRAME_DATA, flags, 1,
+                                              body + offset, chunk);
+        if (result != 0) {
+            return result;
+        }
+        offset += chunk;
+        *connection_window -= (int64_t)chunk;
+        *stream_window -= (int64_t)chunk;
+        if (end_stream) {
+            *request_done = true;
+        }
+    }
+    if (offset == body_length && !*request_done && trailers != NULL) {
+        janus_h2_header_field_t *fields;
+        size_t count = 0;
+        size_t index = 0;
+        const janus_http_header_t *header;
+        int result = 0;
+
+        for (header = trailers->head; header != NULL; header = header->next) {
+            if (!janus_h2_client_skip_header(header->name, header->name_len) &&
+                header->name[0] != ':') {
+                count++;
+            }
+        }
+        fields = (janus_h2_header_field_t *)calloc(count != 0 ? count : 1u, sizeof(*fields));
+        if (fields == NULL) {
+            return -ENOMEM;
+        }
+        for (header = trailers->head; header != NULL && result == 0; header = header->next) {
+            if (janus_h2_client_skip_header(header->name, header->name_len) ||
+                header->name[0] == ':') {
+                continue;
+            }
+            fields[index].name = janus_h2_client_copy_lower(pool, header->name, header->name_len);
+            if (fields[index].name == NULL) {
+                result = -ENOMEM;
+                break;
+            }
+            fields[index].name_len = header->name_len;
+            fields[index].value = header->value;
+            fields[index].value_len = header->value_len;
+            index++;
+        }
+        if (result == 0) {
+            result = janus_h2_hpack_encode_context(encoder, fields, index, block);
+        }
+        if (result == 0) {
+            result = janus_h2_client_send_header_block(outgoing, janus_buffer_const_data(block),
+                                                       janus_buffer_length(block), 1, true, error);
+        }
+        free(fields);
+        janus_buffer_clear(block);
+        if (result != 0) {
+            return result;
+        }
+        *request_done = true;
+    }
+    *body_offset = offset;
+    return janus_h2_client_write_all(io, outgoing, error);
+}
+
 int janus_h2_client_request(janus_io_t *io, const janus_http_request_t *request, const char *scheme,
                             const unsigned char *body, size_t body_length,
                             const janus_http_headers_t *trailers, janus_pool_t *pool,
@@ -255,6 +345,8 @@ int janus_h2_client_request(janus_io_t *io, const janus_http_request_t *request,
     bool done = false;
     bool headers_done = false;
     bool pending_end_stream = false;
+    size_t body_offset = 0;
+    bool request_done;
     int64_t connection_send_window = JANUS_H2_CLIENT_WINDOW;
     int64_t stream_send_window = JANUS_H2_CLIENT_WINDOW;
     int64_t connection_recv_window = (int64_t)JANUS_H2_CLIENT_MAX_WINDOW;
@@ -269,10 +361,6 @@ int janus_h2_client_request(janus_io_t *io, const janus_http_request_t *request,
     if (io == NULL || request == NULL || pool == NULL || response == NULL || scheme == NULL) {
         JANUS_ERROR_SET(error, -EINVAL, "invalid HTTP/2 client request arguments");
         return -EINVAL;
-    }
-    if (body_length > JANUS_H2_CLIENT_WINDOW) {
-        JANUS_ERROR_SET(error, -E2BIG, "HTTP/2 upstream request body exceeds initial window");
-        return -E2BIG;
     }
     if (!janus_h2_client_build_path(request, pool, &path, &path_len)) {
         JANUS_ERROR_SET(error, -ENOMEM, "out of memory building HTTP/2 path");
@@ -363,81 +451,13 @@ int janus_h2_client_request(janus_io_t *io, const janus_http_request_t *request,
     if (result == 0) {
         result = janus_h2_hpack_encode_context(encoder, fields, index, &block);
     }
+    request_done = body_length == 0 && (trailers == NULL || trailers->count == 0);
     if (result == 0) {
-        bool end_stream = body_length == 0 && (trailers == NULL || trailers->count == 0);
         result =
             janus_h2_client_send_header_block(&outgoing, janus_buffer_const_data(&block),
-                                              janus_buffer_length(&block), 1, end_stream, error);
+                                              janus_buffer_length(&block), 1, request_done, error);
     }
     janus_buffer_clear(&block);
-    if (result == 0 && body_length != 0) {
-        size_t offset = 0;
-
-        while (offset < body_length) {
-            size_t chunk = body_length - offset;
-            uint8_t flags = 0;
-
-            if (chunk > JANUS_H2_CLIENT_MAX_FRAME) {
-                chunk = JANUS_H2_CLIENT_MAX_FRAME;
-            }
-            if (offset + chunk == body_length && (trailers == NULL || trailers->count == 0)) {
-                flags = JANUS_H2_FLAG_END_STREAM;
-            }
-            result = janus_h2_client_append_frame(&outgoing, JANUS_H2_FRAME_DATA, flags, 1,
-                                                  body + offset, chunk);
-            if (result != 0) {
-                break;
-            }
-            offset += chunk;
-        }
-    }
-    if (result == 0 && trailers != NULL && trailers->count != 0) {
-        janus_h2_header_field_t *trailer_fields;
-        size_t trailer_count = 0;
-        size_t trailer_index = 0;
-
-        for (header = trailers->head; header != NULL; header = header->next) {
-            if (!janus_h2_client_skip_header(header->name, header->name_len) &&
-                header->name[0] != ':') {
-                trailer_count++;
-            }
-        }
-        trailer_fields = (janus_h2_header_field_t *)calloc(trailer_count != 0 ? trailer_count : 1u,
-                                                           sizeof(*trailer_fields));
-        if (trailer_fields == NULL) {
-            result = -ENOMEM;
-        } else {
-            for (header = trailers->head; header != NULL; header = header->next) {
-                char *name;
-
-                if (janus_h2_client_skip_header(header->name, header->name_len) ||
-                    header->name[0] == ':') {
-                    continue;
-                }
-                name = janus_h2_client_copy_lower(pool, header->name, header->name_len);
-                if (name == NULL) {
-                    result = -ENOMEM;
-                    break;
-                }
-                trailer_fields[trailer_index].name = name;
-                trailer_fields[trailer_index].name_len = header->name_len;
-                trailer_fields[trailer_index].value = header->value;
-                trailer_fields[trailer_index].value_len = header->value_len;
-                trailer_index++;
-            }
-            if (result == 0) {
-                result =
-                    janus_h2_hpack_encode_context(encoder, trailer_fields, trailer_index, &block);
-            }
-            if (result == 0) {
-                result =
-                    janus_h2_client_send_header_block(&outgoing, janus_buffer_const_data(&block),
-                                                      janus_buffer_length(&block), 1, true, error);
-            }
-            free(trailer_fields);
-            janus_buffer_clear(&block);
-        }
-    }
     if (result == 0) {
         result = janus_h2_client_write_all(io, &outgoing, error);
     }
@@ -446,6 +466,14 @@ int janus_h2_client_request(janus_io_t *io, const janus_http_request_t *request,
     }
 
     while (!done) {
+        if (!request_done) {
+            result = janus_h2_client_send_body(io, &outgoing, body, body_length, &body_offset,
+                                               trailers, &request_done, &connection_send_window,
+                                               &stream_send_window, encoder, &block, pool, error);
+            if (result != 0) {
+                break;
+            }
+        }
         janus_h2_frame_header_t frame;
         size_t available;
         const unsigned char *data;

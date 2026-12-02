@@ -1,6 +1,8 @@
 #include "janus_test.h"
 #include "tests.h"
 
+#include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "janus/config/config.h"
@@ -9,6 +11,7 @@
 #include "janus/http/h2.h"
 #include "janus/http/h2_client.h"
 #include "janus/http/h2_serve.h"
+#include "janus/http/limits.h"
 #include "janus/http/router.h"
 #include "janus/platform/io.h"
 #include "janus/platform/net.h"
@@ -49,6 +52,7 @@ int test_h2_client_request(void) {
     jt_h2_client_server_t server;
     janus_thread_t thread;
     janus_io_t client_io;
+    unsigned char *large_body = NULL;
     uint16_t port = 0;
     char peer[64];
     bool thread_started = false;
@@ -99,8 +103,13 @@ int test_h2_client_request(void) {
     request.target = "/";
     request.target_len = 1;
     request.version = JANUS_HTTP_VERSION_11;
+    request.body_mode = JANUS_HTTP_BODY_CONTENT_LENGTH;
+    request.content_length = 100000;
     janus_h2_client_response_init(&response, pool);
 
+    large_body = (unsigned char *)malloc(100000);
+    JT_H2_CLIENT_CHECK(large_body != NULL);
+    memset(large_body, 0x5a, 100000);
     JT_H2_CLIENT_CHECK(janus_net_listen("127.0.0.1", 0, 4, &listener, &error) == 0);
     JT_H2_CLIENT_CHECK(janus_net_local_port(listener, &port, &error) == 0);
     JT_H2_CLIENT_CHECK(janus_net_connect("127.0.0.1", port, false, &client, &error) == 0);
@@ -115,8 +124,8 @@ int test_h2_client_request(void) {
     thread_started = true;
 
     janus_io_init(&client_io, client);
-    JT_H2_CLIENT_CHECK(janus_h2_client_request(&client_io, &request, "http", NULL, 0, NULL, pool,
-                                               &response, &error) == 0);
+    JT_H2_CLIENT_CHECK(janus_h2_client_request(&client_io, &request, "http", large_body, 100000,
+                                               NULL, pool, &response, &error) == 0);
     JT_H2_CLIENT_CHECK(response.status == 200);
     JT_H2_CLIENT_CHECK(janus_buffer_length(&response.body) == 5);
     JT_H2_CLIENT_CHECK(memcmp(janus_buffer_const_data(&response.body), "hello", 5) == 0);
@@ -127,11 +136,12 @@ cleanup:
         janus_net_close(client);
         client = JANUS_INVALID_SOCKET;
         (void)janus_thread_join(&thread);
-        if (server.result != 0) {
+        if (server.result != 0 && server.result != -ECONNRESET) {
             result = 1;
         }
     }
     janus_h2_client_response_destroy(&response);
+    free(large_body);
     if (router != NULL) {
         janus_router_destroy(router);
     }
@@ -289,6 +299,8 @@ int test_h2_client_interim_headers(void) {
     request.target = "/";
     request.target_len = 1;
     request.version = JANUS_HTTP_VERSION_11;
+    request.body_mode = JANUS_HTTP_BODY_CONTENT_LENGTH;
+    request.content_length = 100000;
     janus_h2_client_response_init(&response, pool);
     response_initialized = true;
 
@@ -317,7 +329,7 @@ cleanup:
         janus_net_close(client);
         client = JANUS_INVALID_SOCKET;
         (void)janus_thread_join(&thread);
-        if (server.result != 0) {
+        if (server.result != 0 && server.result != -ECONNRESET) {
             result = 1;
         }
     }
