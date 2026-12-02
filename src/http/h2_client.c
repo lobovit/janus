@@ -172,6 +172,66 @@ static bool janus_h2_client_skip_header(const char *name, size_t length) {
     return false;
 }
 
+static int janus_h2_client_apply_headers(const janus_h2_header_field_t *decoded, size_t count,
+                                         janus_h2_client_response_t *response, bool *headers_done,
+                                         bool end_stream, bool *done) {
+    bool has_status = false;
+    int status = 0;
+    size_t index;
+
+    for (index = 0; index < count; index++) {
+        if (decoded[index].name_len == 7 && memcmp(decoded[index].name, ":status", 7) == 0) {
+            size_t digit;
+
+            if (decoded[index].value_len != 3) {
+                return -EINVAL;
+            }
+            for (digit = 0; digit < decoded[index].value_len; digit++) {
+                if (decoded[index].value[digit] < '0' || decoded[index].value[digit] > '9') {
+                    return -EINVAL;
+                }
+                status = status * 10 + (decoded[index].value[digit] - '0');
+            }
+            if (status < 100 || status > 599 || status == 101) {
+                return -EINVAL;
+            }
+            has_status = true;
+        }
+    }
+    if (has_status && *headers_done) {
+        return -EINVAL;
+    }
+    if (has_status && status < 200) {
+        return end_stream ? -EINVAL : 0;
+    }
+    if (!*headers_done && !has_status) {
+        return -EINVAL;
+    }
+    for (index = 0; index < count; index++) {
+        janus_http_headers_t *target;
+
+        if (decoded[index].name_len == 0 || decoded[index].name[0] == ':') {
+            continue;
+        }
+        target = *headers_done ? &response->trailers : &response->headers;
+        if (janus_http_headers_add(target, decoded[index].name, decoded[index].name_len,
+                                   decoded[index].value, decoded[index].value_len) != 0) {
+            return -ENOMEM;
+        }
+    }
+    if (*headers_done && !end_stream) {
+        return -EINVAL;
+    }
+    if (has_status) {
+        response->status = status;
+    }
+    *headers_done = true;
+    if (end_stream) {
+        *done = true;
+    }
+    return 0;
+}
+
 int janus_h2_client_request(janus_io_t *io, const janus_http_request_t *request, const char *scheme,
                             const unsigned char *body, size_t body_length,
                             const janus_http_headers_t *trailers, janus_pool_t *pool,
@@ -511,46 +571,11 @@ int janus_h2_client_request(janus_io_t *io, const janus_http_request_t *request,
                     JANUS_ERROR_SET(error, result, "invalid HTTP/2 upstream headers");
                     break;
                 }
-                for (index = 0; index < count; index++) {
-                    if (decoded[index].name_len == 7 &&
-                        memcmp(decoded[index].name, ":status", 7) == 0) {
-                        int status = 0;
-                        size_t digit;
-
-                        for (digit = 0; digit < decoded[index].value_len; digit++) {
-                            if (decoded[index].value[digit] < '0' ||
-                                decoded[index].value[digit] > '9') {
-                                result = -EINVAL;
-                                break;
-                            }
-                            status = status * 10 + (decoded[index].value[digit] - '0');
-                        }
-                        if (result != 0) {
-                            break;
-                        }
-                        response->status = status;
-                    } else if (decoded[index].name_len != 0 && decoded[index].name[0] != ':') {
-                        janus_http_headers_t *target =
-                            headers_done ? &response->trailers : &response->headers;
-
-                        if (janus_http_headers_add(target, decoded[index].name,
-                                                   decoded[index].name_len, decoded[index].value,
-                                                   decoded[index].value_len) != 0) {
-                            result = -ENOMEM;
-                            break;
-                        }
-                    }
-                }
+                result = janus_h2_client_apply_headers(decoded, count, response, &headers_done,
+                                                       pending_end_stream, &done);
                 if (result != 0) {
+                    JANUS_ERROR_SET(error, result, "invalid HTTP/2 upstream headers");
                     break;
-                }
-                if (headers_done && !pending_end_stream) {
-                    result = -EINVAL;
-                    break;
-                }
-                headers_done = true;
-                if (pending_end_stream) {
-                    done = true;
                 }
             }
         } else if (frame.type == JANUS_H2_FRAME_CONTINUATION) {
@@ -568,45 +593,14 @@ int janus_h2_client_request(janus_io_t *io, const janus_http_request_t *request,
                     janus_buffer_length(&header_block), decoded, 128, &count, &consumed, 65536);
                 janus_buffer_clear(&header_block);
                 if (result != 0) {
+                    JANUS_ERROR_SET(error, result, "invalid HTTP/2 upstream headers");
                     break;
                 }
-                for (index = 0; index < count; index++) {
-                    if (!headers_done && decoded[index].name_len == 7 &&
-                        memcmp(decoded[index].name, ":status", 7) == 0) {
-                        int status = 0;
-                        size_t digit;
-
-                        for (digit = 0; digit < decoded[index].value_len; digit++) {
-                            if (decoded[index].value[digit] < '0' ||
-                                decoded[index].value[digit] > '9') {
-                                result = -EINVAL;
-                                break;
-                            }
-                            status = status * 10 + (decoded[index].value[digit] - '0');
-                        }
-                        if (result != 0) {
-                            break;
-                        }
-                        response->status = status;
-                    } else if (decoded[index].name_len != 0 && decoded[index].name[0] != ':' &&
-                               janus_http_headers_add(
-                                   headers_done ? &response->trailers : &response->headers,
-                                   decoded[index].name, decoded[index].name_len,
-                                   decoded[index].value, decoded[index].value_len) != 0) {
-                        result = -ENOMEM;
-                        break;
-                    }
-                }
+                result = janus_h2_client_apply_headers(decoded, count, response, &headers_done,
+                                                       pending_end_stream, &done);
                 if (result != 0) {
+                    JANUS_ERROR_SET(error, result, "invalid HTTP/2 upstream headers");
                     break;
-                }
-                if (headers_done && !pending_end_stream) {
-                    result = -EINVAL;
-                    break;
-                }
-                headers_done = true;
-                if (pending_end_stream) {
-                    done = true;
                 }
             }
         } else if (frame.type == JANUS_H2_FRAME_DATA) {

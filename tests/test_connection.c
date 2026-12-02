@@ -6,6 +6,7 @@
 #include "janus/core/buffer.h"
 #include "janus/core/mem_pool.h"
 #include "janus/http/connection.h"
+#include "janus/http/h2_serve.h"
 #include "janus/http/proxy.h"
 #include "janus/http/router.h"
 #include "janus/platform/io.h"
@@ -1063,4 +1064,180 @@ int test_connection_proxy_h2(void) {
     janus_h2_hpack_context_destroy(encoder);
     janus_pool_destroy(pool);
     return 0;
+}
+
+typedef struct jt_connection_h2c_server {
+    janus_socket_t listener;
+    const janus_router_t *router;
+    int result;
+} jt_connection_h2c_server_t;
+
+static int jt_connection_h2c_server_main(void *argument) {
+    jt_connection_h2c_server_t *server = (jt_connection_h2c_server_t *)argument;
+    janus_socket_t fd = JANUS_INVALID_SOCKET;
+    janus_error_t error;
+    janus_io_t io;
+    char peer[64];
+
+    server->result = -1;
+    if (janus_net_accept(server->listener, &fd, peer, sizeof(peer), &error) != 0) {
+        return 0;
+    }
+    janus_io_init(&io, fd);
+    server->result = janus_h2_serve(server->router, &io, "h2c", NULL, NULL, &error);
+    janus_net_close(fd);
+    return 0;
+}
+
+static bool jt_connection_contains(const janus_buffer_t *buffer, const char *needle,
+                                   size_t needle_len) {
+    const unsigned char *data = janus_buffer_const_data(buffer);
+    size_t length = janus_buffer_length(buffer);
+    size_t index;
+
+    if (needle_len > length) {
+        return false;
+    }
+    for (index = 0; index + needle_len <= length; index++) {
+        if (memcmp(data + index, needle, needle_len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int test_connection_proxy_h2c(void) {
+    const char *paths[] = {"/"};
+    janus_match_set_t match;
+    janus_respond_config_t respond;
+    janus_handler_config_t handler;
+    janus_route_config_t route;
+    janus_server_config_t server_config;
+    jt_connection_h2c_server_t server;
+    janus_pool_t *pool = janus_pool_create(0);
+    janus_router_t *router = NULL;
+    janus_upstream_config_t upstream;
+    janus_reverse_proxy_config_t proxy;
+    janus_http_request_t request;
+    janus_h2_hpack_context_t *encoder = NULL;
+    janus_h2_response_t h2_response;
+    janus_buffer_t output;
+    janus_error_t error;
+    janus_thread_t thread;
+    janus_socket_t listener = JANUS_INVALID_SOCKET;
+    uint16_t upstream_port = 0;
+    char address[64];
+    int status = 0;
+    bool keep_alive = false;
+    bool started = false;
+    bool thread_started = false;
+    bool output_initialized = false;
+    bool response_initialized = false;
+    int result = 1;
+
+#define JT_H2C_CHECK(condition)                                                                    \
+    do {                                                                                           \
+        if (!(condition)) {                                                                        \
+            (void)fprintf(stderr, "  %s:%d: H2C proxy check failed: %s\n", __FILE__, __LINE__,     \
+                          #condition);                                                             \
+            goto cleanup;                                                                          \
+        }                                                                                          \
+    } while (0)
+
+    memset(&match, 0, sizeof(match));
+    memset(&respond, 0, sizeof(respond));
+    memset(&handler, 0, sizeof(handler));
+    memset(&route, 0, sizeof(route));
+    memset(&server_config, 0, sizeof(server_config));
+    memset(&server, 0, sizeof(server));
+    match.paths = paths;
+    match.path_count = 1;
+    respond.status = 200;
+    respond.body = "h2c-upstream";
+    respond.body_len = 12;
+    handler.type = JANUS_HANDLER_RESPOND;
+    handler.as.respond = respond;
+    route.matches = &match;
+    route.match_count = 1;
+    route.handlers = &handler;
+    route.handler_count = 1;
+    server_config.routes = &route;
+    server_config.route_count = 1;
+
+    JT_H2C_CHECK(pool != NULL);
+    router = janus_router_create(pool, &server_config, &error);
+    JT_H2C_CHECK(router != NULL);
+    JT_H2C_CHECK(janus_net_listen("127.0.0.1", 0, 4, &listener, &error) == 0);
+    JT_H2C_CHECK(janus_net_local_port(listener, &upstream_port, &error) == 0);
+    (void)snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned int)upstream_port);
+    memset(&upstream, 0, sizeof(upstream));
+    upstream.address = address;
+    upstream.address_len = strlen(address);
+    upstream.host = "127.0.0.1";
+    upstream.host_len = 9;
+    upstream.port = upstream_port;
+    upstream.weight = 1;
+    upstream.h2c = true;
+    memset(&proxy, 0, sizeof(proxy));
+    proxy.upstreams = &upstream;
+    proxy.upstream_count = 1;
+    proxy.lb_policy = JANUS_LB_ROUND_ROBIN;
+    janus_http_request_init(&request, pool);
+    request.method = JANUS_HTTP_METHOD_GET;
+    request.method_name = "GET";
+    request.method_len = 3;
+    request.path = "/";
+    request.path_len = 1;
+    request.host = "example.com";
+    request.host_len = 11;
+    request.target = "/";
+    request.target_len = 1;
+    request.target_form = JANUS_HTTP_TARGET_FORM_ORIGIN;
+    request.version = JANUS_HTTP_VERSION_11;
+    request.keep_alive = true;
+
+    JT_H2C_CHECK(janus_h2_hpack_context_init(&encoder, 4096) == 0);
+    JT_H2C_CHECK(janus_buffer_init(&output, 512) == 0);
+    output_initialized = true;
+    JT_H2C_CHECK(janus_h2_response_init(&h2_response, encoder, &output, 1, 16384) == 0);
+    response_initialized = true;
+    server.listener = listener;
+    server.router = router;
+    JT_H2C_CHECK(janus_thread_create(&thread, jt_connection_h2c_server_main, &server) == 0);
+    thread_started = true;
+    JT_H2C_CHECK(janus_http_proxy_request_h2(&proxy, &request, NULL, 0, NULL, NULL, NULL,
+                                             &h2_response, &status, &keep_alive, &started,
+                                             &error) == 0);
+    JT_H2C_CHECK(status == 200);
+    JT_H2C_CHECK(started);
+    JT_H2C_CHECK(jt_connection_contains(&output, "h2c-upstream", 12));
+    result = 0;
+
+cleanup:
+    if (thread_started) {
+        janus_net_close(listener);
+        listener = JANUS_INVALID_SOCKET;
+        (void)janus_thread_join(&thread);
+        if (server.result != 0) {
+            result = 1;
+        }
+    }
+    if (response_initialized) {
+        janus_h2_response_destroy(&h2_response);
+    }
+    if (output_initialized) {
+        janus_buffer_free(&output);
+    }
+    if (encoder != NULL) {
+        janus_h2_hpack_context_destroy(encoder);
+    }
+    if (router != NULL) {
+        janus_router_destroy(router);
+    }
+    if (pool != NULL) {
+        janus_pool_destroy(pool);
+    }
+    janus_net_close(listener);
+#undef JT_H2C_CHECK
+    return result;
 }
