@@ -59,10 +59,21 @@ typedef struct janus_http_request {
     uint16_t host_header_port;
     bool host_header_has_port;
 
+    const char *request_id;
+    size_t request_id_len;
+
     janus_pool_t *pool;
 } janus_http_request_t;
 
 void janus_http_request_init(janus_http_request_t *request, janus_pool_t *pool);
 void janus_http_request_reset(janus_http_request_t *request);
+
+/**
+ * janus_http_request_assign_id - Preserve or generate a request identifier.
+ *
+ * Uses an incoming X-Request-ID up to 128 bytes; otherwise generates one and
+ * appends it to the request headers so it is forwarded upstream.
+ */
+void janus_http_request_assign_id(janus_http_request_t *request);
 
 #endif /* JANUS_HTTP_REQUEST_H */

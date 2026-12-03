@@ -178,11 +178,13 @@ int test_h2_serve_respond(void) {
                 JT_H2_SERVE_CHECK(
                     janus_h2_hpack_decode_context(decoder, data + offset + 9u, header.length,
                                                   fields, 8, &field_count, &consumed, 65536) == 0);
-                JT_H2_SERVE_CHECK(field_count == 3);
+                JT_H2_SERVE_CHECK(field_count == 4);
                 JT_H2_SERVE_CHECK(fields[0].name_len == 7);
                 JT_H2_SERVE_CHECK(memcmp(fields[0].name, ":status", 7) == 0);
                 JT_H2_SERVE_CHECK(fields[0].value_len == 3);
                 JT_H2_SERVE_CHECK(memcmp(fields[0].value, "200", 3) == 0);
+                JT_H2_SERVE_CHECK(fields[3].name_len == 12);
+                JT_H2_SERVE_CHECK(memcmp(fields[3].name, "x-request-id", 12) == 0);
             }
             if (header.type == JANUS_H2_FRAME_DATA &&
                 (header.flags & JANUS_H2_FLAG_END_STREAM) != 0) {

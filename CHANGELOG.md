@@ -23,6 +23,11 @@ pre-1.0 convention that breaking changes bump the minor version.
   seconds on stop or reload.
 - Python coverage for two concurrent HTTP/1.1 and two concurrent HTTP/2
   connections served by a single worker.
+- Request IDs: preserve an incoming `X-Request-ID` or generate one, forward it
+  upstream, return it downstream and include it with duration in the HTTP/1.1
+  access log.
+- Per-upstream attempt and failure counters exposed through `/metrics`, with
+  active health probes excluded from request counters.
 
 ## [v0.1.1] - 2026-12-03
 

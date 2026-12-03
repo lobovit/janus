@@ -53,6 +53,7 @@ struct janus_http_conn_async {
     bool metrics_recorded;
     int response_status;
     uint64_t last_activity_ns;
+    uint64_t request_start_ns;
     janus_h1_async_state_t state;
 };
 
@@ -168,6 +169,10 @@ static int janus_h1_async_route(janus_http_conn_async_t *conn, janus_error_t *er
                                                "text/plain; charset=utf-8", 25) != 0 ||
                 janus_http_response_set_content_length(&conn->response,
                                                        handler->as.respond.body_len) != 0 ||
+                (conn->request->request_id != NULL &&
+                 janus_http_response_add_header(&conn->response, "X-Request-ID", 12,
+                                                conn->request->request_id,
+                                                conn->request->request_id_len) != 0) ||
                 janus_http_response_send_headers(&conn->response) != 0 ||
                 janus_http_response_write(&conn->response, handler->as.respond.body,
                                           handler->as.respond.body_len) != 0 ||
@@ -214,6 +219,8 @@ static int janus_h1_async_route(janus_http_conn_async_t *conn, janus_error_t *er
 
 static int janus_h1_async_start_request(janus_http_conn_async_t *conn, janus_error_t *error) {
     conn->request = janus_http_parser_request(&conn->parser);
+    janus_http_request_assign_id((janus_http_request_t *)conn->request);
+    conn->request_start_ns = janus_monotonic_ns();
     conn->keep_alive = conn->request->keep_alive;
     conn->request_active = true;
     if (conn->request->expect_continue && conn->request->body_mode != JANUS_HTTP_BODY_NONE) {
@@ -392,6 +399,7 @@ static void janus_h1_async_reset(janus_http_conn_async_t *conn) {
     conn->request_active = false;
     conn->metrics_recorded = false;
     conn->response_status = 0;
+    conn->request_start_ns = 0;
     conn->state = JANUS_H1_ASYNC_READ_HEADERS;
 }
 
@@ -529,7 +537,18 @@ int janus_http_conn_async_step(janus_http_conn_async_t *conn, const janus_poll_e
         }
         if (conn->response_ended && !conn->metrics_recorded) {
             if (conn->logger != NULL) {
-                JANUS_LOG_INFO(conn->logger, "http", "%s \"%.*s %.*s\" %d",
+                const char *request_id = conn->request != NULL && conn->request->request_id != NULL
+                                             ? conn->request->request_id
+                                             : "-";
+                size_t request_id_len = conn->request != NULL && conn->request->request_id != NULL
+                                            ? conn->request->request_id_len
+                                            : 1u;
+                uint64_t duration_ms =
+                    conn->request_start_ns != 0
+                        ? (janus_monotonic_ns() - conn->request_start_ns) / 1000000ULL
+                        : 0;
+
+                JANUS_LOG_INFO(conn->logger, "http", "%s \"%.*s %.*s\" %d %llums id=%.*s",
                                conn->peer != NULL ? conn->peer : "-",
                                (int)(conn->request != NULL ? conn->request->method_len : 0),
                                conn->request != NULL && conn->request->method_name != NULL
@@ -539,7 +558,8 @@ int janus_http_conn_async_step(janus_http_conn_async_t *conn, const janus_poll_e
                                conn->request != NULL && conn->request->target != NULL
                                    ? conn->request->target
                                    : "",
-                               conn->response_status);
+                               conn->response_status, (unsigned long long)duration_ms,
+                               (int)request_id_len, request_id);
             }
             janus_metrics_record_request(conn->response_status);
             conn->metrics_recorded = true;

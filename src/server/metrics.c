@@ -2,6 +2,21 @@
 
 #include <stdatomic.h>
 #include <stdio.h>
+#include <string.h>
+
+#define JANUS_METRICS_MAX_UPSTREAMS 64u
+#define JANUS_METRICS_UPSTREAM_NAME 128u
+
+typedef struct janus_metrics_upstream {
+    char address[JANUS_METRICS_UPSTREAM_NAME];
+    size_t address_len;
+    atomic_uint_fast64_t attempts;
+    atomic_uint_fast64_t failures;
+    bool used;
+} janus_metrics_upstream_t;
+
+static janus_metrics_upstream_t janus_metrics_upstreams[JANUS_METRICS_MAX_UPSTREAMS];
+static atomic_flag janus_metrics_upstream_lock = ATOMIC_FLAG_INIT;
 
 static atomic_uint_fast64_t janus_metrics_requests_total;
 static atomic_uint_fast64_t janus_metrics_requests_2xx;
@@ -45,6 +60,100 @@ void janus_metrics_record_upstream_error(void) {
     atomic_fetch_add_explicit(&janus_metrics_upstream_errors, 1u, memory_order_relaxed);
 }
 
+static void janus_metrics_upstream_acquire(void) {
+    while (atomic_flag_test_and_set_explicit(&janus_metrics_upstream_lock, memory_order_acquire)) {
+    }
+}
+
+static void janus_metrics_upstream_release(void) {
+    atomic_flag_clear_explicit(&janus_metrics_upstream_lock, memory_order_release);
+}
+
+void janus_metrics_record_upstream(const char *address, size_t length, bool success) {
+    size_t index;
+    size_t slot = JANUS_METRICS_MAX_UPSTREAMS;
+
+    if (address == NULL || length == 0 || length >= JANUS_METRICS_UPSTREAM_NAME) {
+        return;
+    }
+    janus_metrics_upstream_acquire();
+    for (index = 0; index < JANUS_METRICS_MAX_UPSTREAMS; index++) {
+        janus_metrics_upstream_t *entry = &janus_metrics_upstreams[index];
+
+        if (entry->used && entry->address_len == length &&
+            memcmp(entry->address, address, length) == 0) {
+            slot = index;
+            break;
+        }
+    }
+    if (slot == JANUS_METRICS_MAX_UPSTREAMS) {
+        for (index = 0; index < JANUS_METRICS_MAX_UPSTREAMS; index++) {
+            if (!janus_metrics_upstreams[index].used) {
+                slot = index;
+                memcpy(janus_metrics_upstreams[index].address, address, length);
+                janus_metrics_upstreams[index].address[length] = '\0';
+                janus_metrics_upstreams[index].address_len = length;
+                janus_metrics_upstreams[index].used = true;
+                break;
+            }
+        }
+    }
+    janus_metrics_upstream_release();
+    if (slot == JANUS_METRICS_MAX_UPSTREAMS) {
+        return;
+    }
+    atomic_fetch_add_explicit(&janus_metrics_upstreams[slot].attempts, 1u, memory_order_relaxed);
+    if (!success) {
+        atomic_fetch_add_explicit(&janus_metrics_upstreams[slot].failures, 1u,
+                                  memory_order_relaxed);
+    }
+}
+
+typedef struct janus_metrics_upstream_snapshot {
+    char address[JANUS_METRICS_UPSTREAM_NAME];
+    size_t address_len;
+    uint64_t attempts;
+    uint64_t failures;
+} janus_metrics_upstream_snapshot_t;
+
+static int janus_metrics_render_upstreams(janus_buffer_t *output) {
+    janus_metrics_upstream_snapshot_t snapshots[JANUS_METRICS_MAX_UPSTREAMS];
+    size_t count = 0;
+    size_t index;
+
+    janus_metrics_upstream_acquire();
+    for (index = 0; index < JANUS_METRICS_MAX_UPSTREAMS; index++) {
+        janus_metrics_upstream_t *entry = &janus_metrics_upstreams[index];
+
+        if (!entry->used) {
+            continue;
+        }
+        memcpy(snapshots[count].address, entry->address, sizeof(snapshots[count].address));
+        snapshots[count].address_len = entry->address_len;
+        snapshots[count].attempts = atomic_load_explicit(&entry->attempts, memory_order_relaxed);
+        snapshots[count].failures = atomic_load_explicit(&entry->failures, memory_order_relaxed);
+        count++;
+    }
+    janus_metrics_upstream_release();
+    for (index = 0; index < count; index++) {
+        char line[256];
+        int written =
+            snprintf(line, sizeof(line),
+                     "janus_metrics_upstream_attempts_total{upstream=\"%s\"} %llu\n"
+                     "janus_metrics_upstream_failures_total{upstream=\"%s\"} %llu\n",
+                     snapshots[index].address, (unsigned long long)snapshots[index].attempts,
+                     snapshots[index].address, (unsigned long long)snapshots[index].failures);
+
+        if (written < 0 || (size_t)written >= sizeof(line)) {
+            return -1;
+        }
+        if (janus_buffer_append(output, line, (size_t)written) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 static int janus_metrics_append_u64(janus_buffer_t *output, const char *name, uint64_t value) {
     char line[160];
     int written = snprintf(line, sizeof(line), "%s %llu\n", name, (unsigned long long)value);
@@ -80,5 +189,5 @@ int janus_metrics_render(janus_buffer_t *output) {
     JANUS_METRIC(janus_metrics_bytes_written);
     JANUS_METRIC(janus_metrics_upstream_errors);
 #undef JANUS_METRIC
-    return 0;
+    return janus_metrics_render_upstreams(output);
 }

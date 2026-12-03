@@ -122,7 +122,7 @@ static int janus_h2_dispatch_send_response(janus_h2_dispatch_t *dispatch,
                                            const char *body, size_t body_length, bool head_only,
                                            janus_buffer_t *output, janus_error_t *error) {
     janus_h2_response_t response;
-    janus_h2_header_field_t fields[2];
+    janus_h2_header_field_t fields[3];
     char content_length[32];
     size_t field_count = 1;
     bool end_stream;
@@ -144,6 +144,13 @@ static int janus_h2_dispatch_send_response(janus_h2_dispatch_t *dispatch,
         fields[1].value = content_length;
         fields[1].value_len = (size_t)length;
         field_count = 2;
+    }
+    if (stream->request.request_id != NULL && field_count < 3u) {
+        fields[field_count].name = "x-request-id";
+        fields[field_count].name_len = 12;
+        fields[field_count].value = stream->request.request_id;
+        fields[field_count].value_len = stream->request.request_id_len;
+        field_count++;
     }
     end_stream = head_only || body_length == 0;
     result = janus_h2_response_init(&response, dispatch->encoder, output, stream->stream_id,
@@ -330,6 +337,7 @@ static int janus_h2_dispatch_finish_headers(janus_h2_dispatch_t *dispatch,
                                                    22, request.method == JANUS_HTTP_METHOD_HEAD,
                                                    output, error);
         }
+        stream->request = request;
         if (handler->type == JANUS_HANDLER_RESPOND) {
             return janus_h2_dispatch_send_response(
                 dispatch, stream, handler->as.respond.status, handler->as.respond.body,

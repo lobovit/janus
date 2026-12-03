@@ -113,11 +113,13 @@ int test_h2_dispatch_respond(void) {
         janus_h2_hpack_decode_context(response_decoder, janus_buffer_const_data(&output) + 9u,
                                       frame_header.length, decoded, 8, &count, &consumed, 65536),
         0);
-    JT_ASSERT_EQ_U64(count, 3);
+    JT_ASSERT_EQ_U64(count, 4);
     JT_ASSERT_EQ_U64(decoded[0].name_len, 7);
     JT_ASSERT(memcmp(decoded[0].name, ":status", 7) == 0);
     JT_ASSERT_EQ_U64(decoded[0].value_len, 3);
     JT_ASSERT(memcmp(decoded[0].value, "200", 3) == 0);
+    JT_ASSERT_EQ_U64(decoded[3].name_len, 12);
+    JT_ASSERT(memcmp(decoded[3].name, "x-request-id", 12) == 0);
     offset = 9u + frame_header.length;
     JT_ASSERT_EQ_I64(janus_h2_frame_header_parse(janus_buffer_const_data(&output) + offset,
                                                  janus_buffer_length(&output) - offset, 16384,

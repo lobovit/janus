@@ -17,6 +17,7 @@
 #include "janus/http/response.h"
 #include "janus/platform/net.h"
 #include "janus/platform/thread.h"
+#include "janus/server/metrics.h"
 #if defined(JANUS_TLS)
 #include "janus/platform/tls.h"
 #endif
@@ -91,6 +92,7 @@ static janus_thread_t janus_proxy_health_thread;
 static janus_logger_t *janus_proxy_health_logger;
 static atomic_bool janus_proxy_health_stop;
 static bool janus_proxy_health_running;
+static _Thread_local bool janus_proxy_health_probe_active;
 
 void janus_http_proxy_stop_health(void);
 
@@ -213,6 +215,9 @@ static void janus_proxy_health_record(const janus_upstream_config_t *upstream, b
     janus_proxy_health_entry_t *new_entry = NULL;
     uint64_t now;
 
+    if (!janus_proxy_health_probe_active) {
+        janus_metrics_record_upstream(upstream->address, upstream->address_len, success);
+    }
     if (upstream->max_fails == 0) {
         return;
     }
@@ -932,7 +937,8 @@ static int janus_proxy_begin_http1(const janus_http_request_t *request,
 
     for (header = meta->headers.head; header != NULL; header = header->next) {
         if (janus_proxy_header_skip(header->name, header->name_len) ||
-            janus_proxy_nominated(&meta->headers, header->name, header->name_len)) {
+            janus_proxy_nominated(&meta->headers, header->name, header->name_len) ||
+            janus_http_header_name_equals(header->name, header->name_len, "x-request-id")) {
             continue;
         }
         if (janus_http_response_add_header(client->http1, header->name, header->name_len,
@@ -940,6 +946,12 @@ static int janus_proxy_begin_http1(const janus_http_request_t *request,
             JANUS_ERROR_SET(error, -EIO, "failed to copy upstream header");
             return -EIO;
         }
+    }
+    if (request->request_id != NULL &&
+        janus_http_response_add_header(client->http1, "X-Request-ID", 12, request->request_id,
+                                       request->request_id_len) != 0) {
+        JANUS_ERROR_SET(error, -EIO, "failed to add X-Request-ID response header");
+        return -EIO;
     }
 
     if (!no_body_status) {
@@ -967,24 +979,27 @@ static int janus_proxy_begin_http1(const janus_http_request_t *request,
 }
 
 static int janus_proxy_begin_h2(const janus_proxy_response_meta_t *meta,
-                                janus_proxy_client_t *client, bool *started_out,
-                                janus_error_t *error) {
+                                janus_proxy_client_t *client, const char *request_id,
+                                size_t request_id_len, bool *started_out, janus_error_t *error) {
     const janus_http_header_t *header;
     janus_h2_header_field_t *fields = NULL;
     size_t count = 0;
     size_t index = 0;
+    size_t capacity;
     bool no_body_status = meta->status == 204 || meta->status == 304;
     bool end_stream = client->head_only || no_body_status;
     int result;
 
     for (header = meta->headers.head; header != NULL; header = header->next) {
         if (!janus_proxy_header_skip(header->name, header->name_len) &&
-            !janus_proxy_nominated(&meta->headers, header->name, header->name_len)) {
+            !janus_proxy_nominated(&meta->headers, header->name, header->name_len) &&
+            !janus_http_header_name_equals(header->name, header->name_len, "x-request-id")) {
             count++;
         }
     }
-    if (count != 0) {
-        fields = (janus_h2_header_field_t *)calloc(count, sizeof(*fields));
+    capacity = count + (request_id != NULL ? 1u : 0u);
+    if (capacity != 0) {
+        fields = (janus_h2_header_field_t *)calloc(capacity, sizeof(*fields));
         if (fields == NULL) {
             JANUS_ERROR_SET(error, -ENOMEM, "out of memory copying upstream headers");
             return -ENOMEM;
@@ -995,7 +1010,8 @@ static int janus_proxy_begin_h2(const janus_proxy_response_meta_t *meta,
         size_t name_index;
 
         if (janus_proxy_header_skip(header->name, header->name_len) ||
-            janus_proxy_nominated(&meta->headers, header->name, header->name_len)) {
+            janus_proxy_nominated(&meta->headers, header->name, header->name_len) ||
+            janus_http_header_name_equals(header->name, header->name_len, "x-request-id")) {
             continue;
         }
         if (fields == NULL) {
@@ -1019,9 +1035,18 @@ static int janus_proxy_begin_h2(const janus_proxy_response_meta_t *meta,
         fields[index].value_len = header->value_len;
         index++;
     }
+    if (request_id != NULL) {
+        static const char id_name[] = "x-request-id";
+
+        fields[index].name = id_name;
+        fields[index].name_len = sizeof(id_name) - 1u;
+        fields[index].value = request_id;
+        fields[index].value_len = request_id_len;
+        index++;
+    }
     client->no_body = no_body_status;
     result =
-        janus_h2_response_send_headers(client->h2, meta->status, fields, count, end_stream, error);
+        janus_h2_response_send_headers(client->h2, meta->status, fields, index, end_stream, error);
     free(fields);
     if (result != 0) {
         return result;
@@ -1036,7 +1061,8 @@ static int janus_proxy_begin_client_response(const janus_http_request_t *request
                                              janus_error_t *error) {
     client->head_only = request->method == JANUS_HTTP_METHOD_HEAD;
     if (client->h2 != NULL) {
-        return janus_proxy_begin_h2(meta, client, started_out, error);
+        return janus_proxy_begin_h2(meta, client, request->request_id, request->request_id_len,
+                                    started_out, error);
     }
     return janus_proxy_begin_http1(request, meta, client, started_out, error);
 }
@@ -2876,7 +2902,9 @@ int janus_proxy_async_send_h2_headers(janus_proxy_async_t *async, janus_h2_respo
     client.h2 = response;
     client.head_only = head_only;
     client.pool = async->pool;
-    return janus_proxy_begin_h2(&async->meta, &client, started_out, error);
+    return janus_proxy_begin_h2(
+        &async->meta, &client, async->request != NULL ? async->request->request_id : NULL,
+        async->request != NULL ? async->request->request_id_len : 0, started_out, error);
 }
 
 int janus_proxy_async_end_h2(janus_proxy_async_t *async, janus_h2_response_t *response,
@@ -3104,7 +3132,9 @@ static int janus_proxy_health_main(void *argument) {
                 janus_error_clear(&probe_error);
                 ok = janus_proxy_health_probe(target->upstream, target->uri, target->uri_len,
                                               target->timeout_ms, &probe_error) == 0;
+                janus_proxy_health_probe_active = true;
                 janus_proxy_health_record(target->upstream, ok);
+                janus_proxy_health_probe_active = false;
                 if (ok != target->last_state) {
                     if (janus_proxy_health_logger != NULL) {
                         if (ok) {

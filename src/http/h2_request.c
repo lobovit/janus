@@ -405,5 +405,6 @@ int janus_h2_request_from_headers(const janus_h2_header_field_t *fields, size_t 
             return result;
         }
     }
+    janus_http_request_assign_id(request);
     return 0;
 }

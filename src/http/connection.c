@@ -144,6 +144,9 @@ static int janus_http_conn_send_respond(janus_http_connection_t *connection,
         janus_http_response_add_header(&response, "Content-Type", 12, "text/plain; charset=utf-8",
                                        25) != 0 ||
         janus_http_response_set_content_length(&response, respond->body_len) != 0 ||
+        (request->request_id != NULL &&
+         janus_http_response_add_header(&response, "X-Request-ID", 12, request->request_id,
+                                        request->request_id_len) != 0) ||
         janus_http_response_send_headers(&response) != 0 ||
         janus_http_response_write(&response, respond->body, respond->body_len) != 0 ||
         janus_http_response_end(&response) != 0) {
@@ -205,6 +208,7 @@ static int janus_http_conn_handle_request(janus_http_connection_t *connection,
     }
 
     request = janus_http_parser_request(&connection->parser);
+    janus_http_request_assign_id((janus_http_request_t *)request);
 
     if (request->expect_continue && request->body_mode != JANUS_HTTP_BODY_NONE) {
         if (janus_http_conn_send_continue(connection, error) != 0) {
