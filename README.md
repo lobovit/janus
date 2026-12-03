@@ -10,7 +10,7 @@
 
 <p align="center">
   <img alt="CI" src="https://github.com/lobovit/janus/actions/workflows/ci.yml/badge.svg">
-  <img alt="Release" src="https://img.shields.io/badge/release-v0.1.0-blue.svg">
+  <img alt="Latest release" src="https://img.shields.io/github/v/release/lobovit/janus?label=release">
   <img alt="License: GPL v3" src="https://img.shields.io/badge/License-GPLv3-blue.svg">
   <img alt="C11" src="https://img.shields.io/badge/C-C11-00599C.svg">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20BSD-lightgrey.svg">
@@ -27,8 +27,7 @@ Caddyfile-like adapter, and validation before anything is applied).
 The request path rejects malformed or ambiguous input before it reaches a
 handler. HTTP/1.1 and HTTP/2 downstream connections are supported, including
 TLS, h2c and multiplexed reverse proxying to asynchronous HTTP/1.1/TLS
-upstreams. The first tagged release is
-[v0.1.0](https://github.com/lobovit/janus/releases/tag/v0.1.0).
+upstreams. Tagged binaries are published on the releases page.
 
 ## Why Janus
 
