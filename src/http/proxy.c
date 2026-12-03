@@ -2054,6 +2054,11 @@ static int janus_proxy_async_pump_body(janus_proxy_async_t *async, bool readable
                 }
                 janus_buffer_consume(&async->incoming, take);
                 async->body_remaining -= (uint64_t)take;
+                if (async->body_remaining == 0) {
+                    async->body_done = true;
+                    async->state = JANUS_PROXY_ASYNC_BODY_DONE;
+                    return 0;
+                }
                 continue;
             }
             {
