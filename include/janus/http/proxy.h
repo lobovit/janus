@@ -19,6 +19,7 @@
 #include "janus/core/mem_pool.h"
 #include "janus/http/h2_response.h"
 #include "janus/http/request.h"
+#include "janus/http/response.h"
 #include "janus/platform/io.h"
 
 /**
@@ -104,6 +105,9 @@ bool janus_proxy_async_body_done(const janus_proxy_async_t *async);
 int janus_proxy_async_read_body(janus_proxy_async_t *async, void *buffer, size_t capacity,
                                 size_t *produced, bool *done, janus_error_t *error);
 const janus_http_headers_t *janus_proxy_async_trailers(const janus_proxy_async_t *async);
+int janus_proxy_async_begin_http1(janus_proxy_async_t *async, const janus_http_request_t *request,
+                                  janus_http_response_t *response, janus_buffer_t *output,
+                                  janus_pool_t *pool, bool *started_out, janus_error_t *error);
 int janus_proxy_async_send_h2_headers(janus_proxy_async_t *async, janus_h2_response_t *response,
                                       bool head_only, bool *started_out, janus_error_t *error);
 int janus_proxy_async_end_h2(janus_proxy_async_t *async, janus_h2_response_t *response,

@@ -114,7 +114,9 @@ LIB_SRC := \
   src/http/router.c \
   src/http/proxy.c \
   src/http/connection.c \
+  src/http/connection_async.c \
   src/server/server.c \
+  src/server/worker_conn.c \
   src/server/metrics.c
 
 ifeq ($(TLS),1)

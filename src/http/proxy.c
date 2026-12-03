@@ -916,7 +916,9 @@ static int janus_proxy_begin_http1(const janus_http_request_t *request,
     bool no_body_status = meta->status == 204 || meta->status == 304;
     int result;
 
-    janus_buffer_clear(client->output);
+    if (client->io != NULL) {
+        janus_buffer_clear(client->output);
+    }
     result = janus_http_response_init(client->http1, client->output, client->pool, request->version,
                                       request->keep_alive, client->head_only);
     if (result != 0) {
@@ -956,7 +958,7 @@ static int janus_proxy_begin_http1(const janus_http_request_t *request,
         JANUS_ERROR_SET(error, -EIO, "failed to write client response headers");
         return -EIO;
     }
-    if (janus_proxy_flush_client(client->io, client->output, error) != 0) {
+    if (client->io != NULL && janus_proxy_flush_client(client->io, client->output, error) != 0) {
         *started_out = true;
         return -EIO;
     }
@@ -2843,6 +2845,25 @@ const janus_http_headers_t *janus_proxy_async_trailers(const janus_proxy_async_t
     }
     return janus_http_body_trailers(&async->decoder);
 }
+int janus_proxy_async_begin_http1(janus_proxy_async_t *async, const janus_http_request_t *request,
+                                  janus_http_response_t *response, janus_buffer_t *output,
+                                  janus_pool_t *pool, bool *started_out, janus_error_t *error) {
+    janus_proxy_client_t client;
+
+    if (async == NULL || request == NULL || response == NULL || output == NULL || pool == NULL ||
+        started_out == NULL) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid async HTTP/1.1 response arguments");
+        return -EINVAL;
+    }
+    memset(&client, 0, sizeof(client));
+    client.http1 = response;
+    client.output = output;
+    client.pool = pool;
+    client.head_only = request->method == JANUS_HTTP_METHOD_HEAD;
+    *started_out = false;
+    return janus_proxy_begin_http1(request, &async->meta, &client, started_out, error);
+}
+
 int janus_proxy_async_send_h2_headers(janus_proxy_async_t *async, janus_h2_response_t *response,
                                       bool head_only, bool *started_out, janus_error_t *error) {
     janus_proxy_client_t client;

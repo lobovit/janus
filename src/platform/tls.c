@@ -266,6 +266,66 @@ int janus_tls_accept(janus_tls_context_t *context, janus_socket_t fd, janus_tls_
     return 0;
 }
 
+int janus_tls_accept_start(janus_tls_context_t *context, janus_socket_t fd,
+                           janus_tls_connection_t **out, janus_error_t *error) {
+    janus_tls_connection_t *connection;
+
+    if (context == NULL || context->ctx == NULL || out == NULL || !janus_net_is_valid(fd)) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid TLS accept arguments");
+        return -EINVAL;
+    }
+    *out = NULL;
+    connection = (janus_tls_connection_t *)calloc(1, sizeof(*connection));
+    if (connection == NULL) {
+        JANUS_ERROR_SET(error, -ENOMEM, "out of memory creating TLS connection");
+        return -ENOMEM;
+    }
+    ERR_clear_error();
+    connection->ssl = SSL_new(context->ctx);
+    if (connection->ssl == NULL) {
+        janus_tls_set_ssl_error(error, -EIO, "failed to create TLS session");
+        free(connection);
+        return -EIO;
+    }
+    (void)SSL_set_mode(connection->ssl, SSL_MODE_AUTO_RETRY);
+    if (SSL_set_fd(connection->ssl, (int)fd) != 1) {
+        janus_tls_set_ssl_error(error, -EIO, "failed to attach TLS session to socket");
+        SSL_free(connection->ssl);
+        free(connection);
+        return -EIO;
+    }
+    SSL_set_accept_state(connection->ssl);
+    *out = connection;
+    return 0;
+}
+
+int janus_tls_accept_handshake(janus_tls_connection_t *connection, bool *done, bool *want_write,
+                               janus_error_t *error) {
+    int result;
+
+    if (connection == NULL || connection->ssl == NULL || done == NULL || want_write == NULL) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid TLS handshake arguments");
+        return -EINVAL;
+    }
+    *done = false;
+    *want_write = false;
+    ERR_clear_error();
+    result = SSL_do_handshake(connection->ssl);
+    if (result == 1) {
+        *done = true;
+        return 0;
+    }
+    switch (SSL_get_error(connection->ssl, result)) {
+        case SSL_ERROR_WANT_READ:
+            return 0;
+        case SSL_ERROR_WANT_WRITE:
+            *want_write = true;
+            return 0;
+        default:
+            return janus_tls_status_error(connection->ssl, result, error, "TLS handshake failed");
+    }
+}
+
 int janus_tls_client_context_create(bool verify, janus_tls_client_context_t **out,
                                     janus_error_t *error) {
     janus_tls_client_context_t *context;

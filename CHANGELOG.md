@@ -17,6 +17,12 @@ pre-1.0 convention that breaking changes bump the minor version.
   fallback when the server negotiates `http/1.1`.
 - C and Python coverage for async h2c upstream requests, POST flow control,
   multiplexing and failover.
+- Non-blocking per-worker event loop: each worker polls many HTTP/1.1 and
+  HTTP/2 downstream connections plus async upstreams, performs TLS and h2c
+  preface setup without blocking, and drains active connections for up to five
+  seconds on stop or reload.
+- Python coverage for two concurrent HTTP/1.1 and two concurrent HTTP/2
+  connections served by a single worker.
 
 ## [v0.1.1] - 2026-12-03
 

@@ -26,6 +26,10 @@ void janus_tls_context_destroy(janus_tls_context_t *context);
 
 int janus_tls_accept(janus_tls_context_t *context, janus_socket_t fd, janus_tls_connection_t **out,
                      janus_error_t *error);
+int janus_tls_accept_start(janus_tls_context_t *context, janus_socket_t fd,
+                           janus_tls_connection_t **out, janus_error_t *error);
+int janus_tls_accept_handshake(janus_tls_connection_t *connection, bool *done, bool *want_write,
+                               janus_error_t *error);
 int janus_tls_client_context_create(bool verify, janus_tls_client_context_t **out,
                                     janus_error_t *error);
 int janus_tls_client_context_set_alpn(janus_tls_client_context_t *context,

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "janus/core/deadline.h"
 #include "janus/http/connection.h"
 #include "janus/http/h2.h"
 #include "janus/http/h2_serve.h"
@@ -17,6 +18,7 @@
 #include "janus/platform/thread.h"
 #include "janus/platform/tls.h"
 #include "janus/server/metrics.h"
+#include "janus/server/worker_conn.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -288,10 +290,12 @@ static void janus_server_close_listeners(janus_server_listener_t *listeners, siz
     }
 }
 
+#define JANUS_SERVER_DRAIN_TIMEOUT_MS 5000u
+#define JANUS_SERVER_CONN_MAX_POLL 129u
+
 typedef struct janus_server_worker {
     janus_server_listener_t *listeners;
     size_t listener_count;
-    janus_poll_entry_t *poll_entries;
     janus_logger_t *logger;
     const janus_http_limits_t *limits;
     uint32_t poll_timeout_ms;
@@ -299,156 +303,264 @@ typedef struct janus_server_worker {
     int result;
 } janus_server_worker_t;
 
+typedef struct janus_server_conn_set {
+    janus_worker_conn_t **conns;
+    size_t *offsets;
+    size_t *counts;
+    size_t count;
+    size_t capacity;
+} janus_server_conn_set_t;
+
+static int janus_server_conn_set_reserve(janus_server_conn_set_t *set, size_t need) {
+    size_t capacity;
+    janus_worker_conn_t **conns;
+    size_t *offsets;
+    size_t *counts;
+
+    if (need <= set->capacity) {
+        return 0;
+    }
+    capacity = set->capacity == 0 ? 8u : set->capacity;
+    while (capacity < need) {
+        if (capacity > SIZE_MAX / 2u) {
+            return -ENOMEM;
+        }
+        capacity *= 2u;
+    }
+    conns = (janus_worker_conn_t **)realloc(set->conns, capacity * sizeof(*conns));
+    if (conns == NULL) {
+        return -ENOMEM;
+    }
+    set->conns = conns;
+    offsets = (size_t *)realloc(set->offsets, capacity * sizeof(*offsets));
+    if (offsets == NULL) {
+        return -ENOMEM;
+    }
+    set->offsets = offsets;
+    counts = (size_t *)realloc(set->counts, capacity * sizeof(*counts));
+    if (counts == NULL) {
+        return -ENOMEM;
+    }
+    set->counts = counts;
+    set->capacity = capacity;
+    return 0;
+}
+
+static void janus_server_conn_set_free(janus_server_conn_set_t *set) {
+    free(set->counts);
+    free(set->offsets);
+    free(set->conns);
+    memset(set, 0, sizeof(*set));
+}
+
+static void janus_server_worker_close_conn(janus_worker_conn_t *conn) {
+    janus_socket_t fd = janus_worker_conn_fd(conn);
+
+    janus_metrics_record_io((uint64_t)janus_worker_conn_bytes_read(conn),
+                            (uint64_t)janus_worker_conn_bytes_written(conn));
+    janus_metrics_record_connection(false);
+    janus_worker_conn_destroy(conn);
+    if (janus_net_is_valid(fd)) {
+        janus_net_close(fd);
+    }
+}
+
 static int janus_server_worker_main(void *argument) {
     janus_server_worker_t *worker = (janus_server_worker_t *)argument;
+    janus_server_conn_set_t set;
+    janus_poll_entry_t *entries = NULL;
+    size_t entry_capacity = 0;
+    bool draining = false;
+    uint64_t drain_deadline_ns = 0;
+    int result = 0;
+    size_t index;
 
-    while (!janus_server_should_stop()) {
-        size_t index;
+    memset(&set, 0, sizeof(set));
+    for (;;) {
+        size_t listener_count;
+        size_t poll_conn_count;
+        size_t used = 0;
+        size_t needed;
+        int timeout_ms;
         int polled;
         janus_error_t poll_error;
 
-        for (index = 0; index < worker->listener_count; index++) {
-            worker->poll_entries[index].fd = worker->listeners[index].fd;
-            worker->poll_entries[index].want_read = true;
-            worker->poll_entries[index].want_write = false;
-            worker->poll_entries[index].readable = false;
+        if (!draining && janus_server_should_stop()) {
+            draining = true;
+            drain_deadline_ns =
+                janus_monotonic_ns() + ((uint64_t)JANUS_SERVER_DRAIN_TIMEOUT_MS * 1000000ULL);
+            for (index = 0; index < set.count; index++) {
+                janus_worker_conn_set_drain(set.conns[index], true);
+            }
         }
+        if (draining) {
+            if (set.count == 0 || janus_monotonic_ns() >= drain_deadline_ns) {
+                break;
+            }
+        }
+        listener_count = draining ? 0 : worker->listener_count;
+        poll_conn_count = set.count;
+        needed = listener_count + (poll_conn_count * JANUS_SERVER_CONN_MAX_POLL);
+        if (needed > entry_capacity) {
+            size_t capacity = entry_capacity == 0 ? 16u : entry_capacity;
+            janus_poll_entry_t *grown;
 
+            while (capacity < needed) {
+                if (capacity > SIZE_MAX / 2u) {
+                    result = -1;
+                    goto done;
+                }
+                capacity *= 2u;
+            }
+            grown = (janus_poll_entry_t *)realloc(entries, capacity * sizeof(*entries));
+            if (grown == NULL) {
+                result = -1;
+                janus_server_stop_requested = 1;
+                goto done;
+            }
+            entries = grown;
+            entry_capacity = capacity;
+        }
+        for (index = 0; index < listener_count; index++) {
+            entries[used] = (janus_poll_entry_t){0};
+            entries[used].fd = worker->listeners[index].fd;
+            entries[used].want_read = true;
+            used++;
+        }
+        for (index = 0; index < poll_conn_count; index++) {
+            set.offsets[index] = used;
+            set.counts[index] =
+                janus_worker_conn_poll(set.conns[index], &entries[used], entry_capacity - used);
+            used += set.counts[index];
+        }
+        if (used == 0) {
+            janus_thread_sleep_ms(worker->poll_timeout_ms);
+            continue;
+        }
+        timeout_ms = (int)worker->poll_timeout_ms;
+        if (draining) {
+            uint64_t now = janus_monotonic_ns();
+            uint64_t remaining =
+                drain_deadline_ns > now ? (drain_deadline_ns - now) / 1000000ULL : 0;
+
+            if (remaining < (uint64_t)timeout_ms) {
+                timeout_ms = (int)remaining;
+            }
+        }
         janus_error_clear(&poll_error);
-        polled = janus_poll_wait(worker->poll_entries, worker->listener_count,
-                                 (int)worker->poll_timeout_ms, &poll_error);
+        polled = janus_poll_wait(entries, used, timeout_ms, &poll_error);
         if (polled < 0) {
-            worker->result = -1;
+            result = -1;
             janus_server_stop_requested = 1;
             if (worker->logger != NULL) {
                 JANUS_LOG_ERROR(worker->logger, "server", "poll failed: %s", poll_error.message);
             }
             break;
         }
-        if (janus_server_should_stop()) {
-            break;
-        }
-        if (polled == 0) {
-            continue;
-        }
-
-        for (index = 0; index < worker->listener_count && !janus_server_should_stop(); index++) {
-            if (!worker->poll_entries[index].readable) {
-                continue;
-            }
-
-            for (;;) {
-                janus_socket_t client = JANUS_INVALID_SOCKET;
-                char peer[64];
-                janus_error_t accept_error;
-                janus_error_t connection_error;
-                janus_io_t io;
-                int accept_result;
-
-                janus_error_clear(&accept_error);
-                accept_result = janus_net_accept(worker->listeners[index].fd, &client, peer,
-                                                 sizeof(peer), &accept_error);
-                if (accept_result == -EAGAIN) {
-                    break;
+        if (!draining) {
+            for (index = 0; index < worker->listener_count; index++) {
+                if (!entries[index].readable) {
+                    continue;
                 }
-                if (accept_result != 0) {
-                    if (worker->logger != NULL) {
-                        if (accept_result == -EMFILE || accept_result == -ENFILE) {
-                            JANUS_LOG_WARN(worker->logger, "server", "accept backlog exhausted");
-                        } else {
-                            JANUS_LOG_WARN(worker->logger, "server", "accept failed: %s",
-                                           accept_error.message);
-                        }
+                for (;;) {
+                    janus_socket_t client = JANUS_INVALID_SOCKET;
+                    char peer[64];
+                    janus_error_t accept_error;
+                    janus_error_t conn_error;
+                    janus_worker_conn_options_t options;
+                    janus_worker_conn_t *conn;
+                    int accept_result;
+
+                    janus_error_clear(&accept_error);
+                    accept_result = janus_net_accept(worker->listeners[index].fd, &client, peer,
+                                                     sizeof(peer), &accept_error);
+                    if (accept_result == -EAGAIN) {
+                        break;
                     }
-                    break;
-                }
-
-                (void)janus_net_set_nonblocking(client, false);
-                (void)janus_net_set_nodelay(client, true);
-                (void)janus_net_set_recv_timeout(client, worker->client_timeout_ms);
-                (void)janus_net_set_send_timeout(client, worker->client_timeout_ms);
-                janus_metrics_record_connection(true);
-
-                janus_io_init(&io, client);
-                bool use_h2 = false;
-                unsigned char prefix[24];
-                size_t prefix_len = 0;
-#if defined(JANUS_TLS)
-                if (worker->listeners[index].tls != NULL) {
-                    janus_tls_connection_t *tls_connection = NULL;
-
-                    janus_error_clear(&connection_error);
-                    if (janus_tls_accept(worker->listeners[index].tls, client, &tls_connection,
-                                         &connection_error) != 0) {
+                    if (accept_result != 0) {
                         if (worker->logger != NULL) {
-                            JANUS_LOG_WARN(worker->logger, "tls", "handshake failed: %s",
-                                           connection_error.message);
+                            if (accept_result == -EMFILE || accept_result == -ENFILE) {
+                                JANUS_LOG_WARN(worker->logger, "server",
+                                               "accept backlog exhausted");
+                            } else {
+                                JANUS_LOG_WARN(worker->logger, "server", "accept failed: %s",
+                                               accept_error.message);
+                            }
                         }
-                        janus_metrics_record_connection(false);
+                        break;
+                    }
+                    options.server = worker->listeners[index].server;
+                    options.router = worker->listeners[index].router;
+                    options.tls = worker->listeners[index].tls;
+                    options.logger = worker->logger;
+                    options.limits = worker->limits;
+                    options.client_idle_ms = worker->client_timeout_ms;
+                    janus_error_clear(&conn_error);
+                    conn = janus_worker_conn_create(client, peer, &options, &conn_error);
+                    if (conn == NULL) {
+                        if (worker->logger != NULL) {
+                            JANUS_LOG_WARN(worker->logger, "server", "connection setup failed: %s",
+                                           conn_error.message);
+                        }
                         janus_net_close(client);
                         continue;
                     }
-                    janus_io_set_tls(&io, tls_connection);
-                    {
-                        const char *alpn = NULL;
-                        size_t alpn_len = 0;
-
-                        if (janus_tls_connection_selected_alpn(tls_connection, &alpn, &alpn_len) ==
-                                0 &&
-                            alpn_len == 2 && memcmp(alpn, "h2", 2) == 0) {
-                            use_h2 = true;
-                        }
+                    if (janus_server_conn_set_reserve(&set, set.count + 1u) != 0) {
+                        janus_worker_conn_destroy(conn);
+                        janus_net_close(client);
+                        result = -1;
+                        break;
                     }
+                    set.conns[set.count++] = conn;
+                    janus_metrics_record_connection(true);
                 }
-#endif
-                if (!use_h2 && io.tls == NULL) {
-                    for (;;) {
-                        size_t bytes_read = 0;
-
-                        if (prefix_len == sizeof(prefix)) {
-                            use_h2 = true;
-                            break;
-                        }
-                        if (janus_io_read(&io, prefix + prefix_len, 1, &bytes_read) != 0 ||
-                            bytes_read == 0) {
-                            break;
-                        }
-                        if (prefix[prefix_len] != (unsigned char)JANUS_H2_PREFACE[prefix_len]) {
-                            prefix_len++;
-                            break;
-                        }
-                        prefix_len++;
-                    }
-                }
-                janus_error_clear(&connection_error);
-                if (use_h2) {
-                    if (janus_h2_serve_prefix(worker->listeners[index].router, &io, peer,
-                                              worker->logger, worker->limits, prefix, prefix_len,
-                                              &connection_error) != 0 &&
-                        worker->logger != NULL) {
-                        JANUS_LOG_WARN(worker->logger, "h2", "connection error: %s",
-                                       connection_error.message);
-                    }
-                } else if (janus_http_connection_serve_prefix(
-                               worker->listeners[index].server, worker->listeners[index].router,
-                               &io, peer, worker->logger, worker->limits, prefix, prefix_len,
-                               &connection_error) != 0 &&
-                           worker->logger != NULL) {
-                    JANUS_LOG_WARN(worker->logger, "http", "connection error: %s",
-                                   connection_error.message);
-                }
-                janus_metrics_record_io(io.bytes_read, io.bytes_written);
-                janus_metrics_record_connection(false);
-                janus_io_tls_destroy(&io);
-                janus_net_close(client);
-
-                if (janus_server_should_stop()) {
+                if (result != 0) {
                     break;
                 }
             }
         }
+        if (result != 0) {
+            break;
+        }
+        for (index = 0; index < poll_conn_count; index++) {
+            janus_error_t step_error;
+            int step_result;
+
+            if (set.counts[index] == 0) {
+                continue;
+            }
+            janus_error_clear(&step_error);
+            step_result = janus_worker_conn_step(set.conns[index], &entries[set.offsets[index]],
+                                                 set.counts[index], &step_error);
+            if (step_result != 0 && worker->logger != NULL) {
+                JANUS_LOG_WARN(worker->logger, "server", "connection error: %s",
+                               step_error.message);
+            }
+        }
+        {
+            size_t write_index = 0;
+
+            for (index = 0; index < set.count; index++) {
+                if (janus_worker_conn_finished(set.conns[index])) {
+                    janus_server_worker_close_conn(set.conns[index]);
+                } else {
+                    if (write_index != index) {
+                        set.conns[write_index] = set.conns[index];
+                    }
+                    write_index++;
+                }
+            }
+            set.count = write_index;
+        }
     }
 
+done:
+    for (index = 0; index < set.count; index++) {
+        janus_server_worker_close_conn(set.conns[index]);
+    }
+    free(entries);
+    janus_server_conn_set_free(&set);
+    worker->result = result;
     return 0;
 }
 
@@ -667,14 +779,6 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
         workers[worker_index].poll_timeout_ms = config->timeouts.poll_interval_ms;
         workers[worker_index].client_timeout_ms = config->timeouts.client_idle_ms;
         workers[worker_index].result = 0;
-        workers[worker_index].poll_entries = (janus_poll_entry_t *)janus_pool_calloc(
-            config->pool, listener_index, sizeof(*workers[worker_index].poll_entries));
-        if (workers[worker_index].poll_entries == NULL) {
-            JANUS_ERROR_SET(error, -ENOMEM, "out of memory creating worker poll entries");
-            janus_server_close_listeners(listeners, listener_index);
-            janus_net_shutdown();
-            return -ENOMEM;
-        }
     }
 
     if (logger != NULL) {
