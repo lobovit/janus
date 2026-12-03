@@ -18,6 +18,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang make libssl-dev pkg-config
+          clang_major="$(clang -dumpversion | cut -d. -f1)"
+          sudo apt-get install -y "libclang-rt-${clang_major}-dev" || sudo apt-get install -y libclang-rt-dev || true
+          python -m pip install --disable-pip-version-check clang-format==22.1.8
+          echo "CLANG_FORMAT=$(command -v clang-format)" >> "$GITHUB_ENV"
       - name: Build and test
         run: |
           make TLS=1 check

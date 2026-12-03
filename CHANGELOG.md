@@ -7,6 +7,8 @@ pre-1.0 convention that breaking changes bump the minor version.
 
 ## [Unreleased]
 
+## [v0.1.0] - 2026-12-03
+
 ### Added
 
 - Strict HTTP/1.1 request parsing with bounded headers, bodies, chunk lines and
@@ -51,7 +53,7 @@ pre-1.0 convention that breaking changes bump the minor version.
   END_STREAM, SETTINGS ACK timeout with GOAWAY(SETTINGS_TIMEOUT), and native
   upstream HTTP/2 over TLS ALPN and h2c with SETTINGS/window flow control,
   including streamed request bodies across flow-control windows, plus TLS ALPN
-  negotiation and an HPACK fuzz target. Full multiplexing is not implemented yet.
+  negotiation and an HPACK fuzz target. Concurrent multiplexing is implemented for HTTP/1.1 and TLS upstreams; async upstream H2 remains incomplete.
 - Shared cross-platform readiness polling (`janus_poll_wait`) with read/write
   interest and readiness flags, replacing the server-private listener poll.
 - Non-blocking HTTP/2 connection serving with a poll-based read/write loop,
@@ -66,3 +68,10 @@ pre-1.0 convention that breaking changes bump the minor version.
   and optional h2c, run separately via `make integration`.
 - Linux and Windows CI, ASan/UBSan coverage, clang-tidy/static analysis and
   libFuzzer smoke targets.
+
+### Known limitations
+
+- Async upstream HTTP/2 and async retries/failover are not implemented yet.
+- Because of the previous item, H2 or h2c upstreams configured explicitly still
+  use the blocking proxy path and do not multiplex concurrently.
+- The Python interoperability matrix for TLS/H2 is still being expanded.
