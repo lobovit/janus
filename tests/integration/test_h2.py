@@ -14,7 +14,7 @@ except ImportError:  # pragma: no cover - dependency is optional for local runs
     H2Connection = None
 
 
-def h2_get(port, path="/"):
+def h2_request(port, method="GET", path="/", body=None):
     with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
         sock.settimeout(5)
         connection = H2Connection(
@@ -25,13 +25,21 @@ def h2_get(port, path="/"):
         connection.send_headers(
             1,
             [
-                (":method", "GET"),
+                (":method", method),
                 (":scheme", "http"),
                 (":authority", f"127.0.0.1:{port}"),
                 (":path", path),
             ],
-            end_stream=True,
+            end_stream=not body,
         )
+        if body:
+            offset = 0
+            while offset < len(body):
+                chunk = min(16384, len(body) - offset)
+                connection.send_data(
+                    1, body[offset : offset + chunk], end_stream=offset + chunk == len(body)
+                )
+                offset += chunk
         sock.sendall(connection.data_to_send())
 
         status = None
@@ -58,6 +66,10 @@ def h2_get(port, path="/"):
         return ended, status, bytes(body)
 
 
+def h2_get(port, path="/"):
+    return h2_request(port, path=path)
+
+
 class _UpstreamHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     delay = 0.0
@@ -66,6 +78,25 @@ class _UpstreamHandler(BaseHTTPRequestHandler):
         if self.delay:
             time.sleep(self.delay)
         body = b"async-upstream"
+        self.send_response(200)
+        if getattr(self, "chunked", False):
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"5\r\nhello\r\n0\r\n\r\n")
+            return
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        remaining = length
+        while remaining:
+            chunk = self.rfile.read(min(remaining, 65536))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+        body = str(length - remaining).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -77,6 +108,10 @@ class _UpstreamHandler(BaseHTTPRequestHandler):
 
 class _SlowUpstreamHandler(_UpstreamHandler):
     delay = 0.5
+
+
+class _ChunkedUpstreamHandler(_UpstreamHandler):
+    chunked = True
 
 
 class _UpstreamServer(ThreadingHTTPServer):
@@ -119,6 +154,50 @@ class H2Tests(unittest.TestCase):
             upstream.server_close()
             thread.join(timeout=5)
 
+    def test_h2c_reverse_proxy_chunked(self):
+        upstream = _UpstreamServer(("127.0.0.1", 0), _ChunkedUpstreamHandler)
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        port = free_port()
+        upstream_port = upstream.server_address[1]
+        config = (
+            f":{port} {{\n"
+            f"    reverse_proxy 127.0.0.1:{upstream_port}\n"
+            f"}}\n"
+        )
+        try:
+            with Janus(config, [port]):
+                ended, status, body = h2_get(port)
+                self.assertTrue(ended)
+                self.assertEqual(status, 200)
+                self.assertEqual(body, b"hello")
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
+            thread.join(timeout=5)
+
+    def test_h2c_reverse_proxy_large_post(self):
+        upstream = _UpstreamServer(("127.0.0.1", 0), _UpstreamHandler)
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        port = free_port()
+        upstream_port = upstream.server_address[1]
+        config = (
+            f":{port} {{\n"
+            f"    reverse_proxy 127.0.0.1:{upstream_port}\n"
+            f"}}\n"
+        )
+        payload = b"x" * 60000
+        try:
+            with Janus(config, [port]):
+                ended, status, body = h2_request(port, method="POST", path="/upload", body=payload)
+                self.assertTrue(ended)
+                self.assertEqual(status, 200)
+                self.assertEqual(body, b"60000")
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
+            thread.join(timeout=5)
     def test_h2c_reverse_proxy_multiplexed(self):
         upstream = _UpstreamServer(("127.0.0.1", 0), _SlowUpstreamHandler)
         thread = threading.Thread(target=upstream.serve_forever, daemon=True)
