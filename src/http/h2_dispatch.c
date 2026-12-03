@@ -28,6 +28,7 @@ typedef struct janus_h2_dispatch_stream {
     bool trailers_end_stream;
     bool response_initialized;
     bool async_headers_sent;
+    bool async_body_done;
     janus_http_headers_t trailers;
     bool trailers_initialized;
 } janus_h2_dispatch_stream_t;
@@ -542,6 +543,17 @@ int janus_h2_dispatch_flush(janus_h2_dispatch_t *dispatch, janus_buffer_t *outpu
         if (result != 0) {
             return result;
         }
+        if (stream->async_proxy != NULL && stream->async_body_done && !stream->response.ended) {
+            result = janus_proxy_async_end_h2(stream->async_proxy, &stream->response, error);
+            if (result == 0) {
+                janus_proxy_async_destroy(stream->async_proxy);
+                stream->async_proxy = NULL;
+                stream->proxy_pending = false;
+                stream->responded = true;
+            } else if (result != -EAGAIN) {
+                return result;
+            }
+        }
     }
     return 0;
 }
@@ -690,8 +702,12 @@ int janus_h2_dispatch_proxy_step(janus_h2_dispatch_t *dispatch, uint32_t stream_
             }
         }
         if (done) {
+            stream->async_body_done = true;
             if (!stream->response.ended) {
                 result = janus_proxy_async_end_h2(stream->async_proxy, &stream->response, error);
+            }
+            if (result == -EAGAIN && !stream->response.ended) {
+                return 0;
             }
             janus_proxy_async_destroy(stream->async_proxy);
             stream->async_proxy = NULL;
