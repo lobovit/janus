@@ -21,6 +21,8 @@
 #define JANUS_H2_ASYNC_MAX_FRAME 16384u
 #define JANUS_H2_ASYNC_MAX_CONCURRENT 100u
 #define JANUS_H2_ASYNC_MAX_HEADER_LIST 65536u
+#define JANUS_H2_ASYNC_MAX_CONTINUATIONS 16u
+#define JANUS_H2_ASYNC_MAX_HEADER_BLOCK (256u * 1024u)
 
 typedef enum janus_h2_async_state {
     JANUS_H2_ASYNC_CONNECTING = 0,
@@ -84,6 +86,8 @@ struct janus_h2_async_session {
     bool header_block_initialized;
     uint32_t next_stream_id;
     uint32_t continuation_stream_id;
+    uint32_t continuation_count;
+    size_t continuation_bytes;
     bool continuation_active;
     bool continuation_end_stream;
     int64_t connection_send_window;
@@ -273,6 +277,16 @@ janus_h2_async_session_create(janus_h2_async_context_t *context,
     session = (janus_h2_async_session_t *)calloc(1, sizeof(*session));
     if (session == NULL) {
         JANUS_ERROR_SET(error, -ENOMEM, "out of memory creating HTTP/2 async session");
+#if defined(JANUS_TLS)
+        if (tls != NULL) {
+            janus_tls_connection_destroy((janus_tls_connection_t *)tls);
+        }
+#else
+        (void)tls;
+#endif
+        if (janus_net_is_valid(fd)) {
+            janus_net_close(fd);
+        }
         return NULL;
     }
     session->context = context;
@@ -400,7 +414,6 @@ janus_h2_async_session_t *janus_h2_async_session_connect(janus_h2_async_context_
     char connect_host[256];
     const char *host;
     janus_socket_t fd = JANUS_INVALID_SOCKET;
-    janus_h2_async_session_t *session;
 
     if (context == NULL || upstream == NULL || upstream->tls) {
         JANUS_ERROR_SET(error, -EINVAL, "invalid HTTP/2 async connect request");
@@ -425,11 +438,7 @@ janus_h2_async_session_t *janus_h2_async_session_connect(janus_h2_async_context_
         JANUS_ERROR_SET(error, -EIO, "failed to configure HTTP/2 async connection");
         return NULL;
     }
-    session = janus_h2_async_session_create(context, upstream, fd, NULL, false, error);
-    if (session == NULL) {
-        janus_net_close(fd);
-    }
-    return session;
+    return janus_h2_async_session_create(context, upstream, fd, NULL, false, error);
 }
 
 janus_h2_async_session_t *janus_h2_async_session_adopt(janus_h2_async_context_t *context,
@@ -986,16 +995,25 @@ static int janus_h2_async_session_handle_frame(janus_h2_async_session_t *session
                 return -EINVAL;
             }
             fragment_len = header->length - offset - padding;
+            if (fragment_len >
+                JANUS_H2_ASYNC_MAX_HEADER_BLOCK - janus_buffer_length(&session->header_block)) {
+                return -E2BIG;
+            }
             if (janus_buffer_append(&session->header_block, payload + offset, fragment_len) != 0) {
                 return -ENOMEM;
             }
             session->continuation_end_stream = (header->flags & JANUS_H2_FLAG_END_STREAM) != 0;
             if ((header->flags & JANUS_H2_FLAG_END_HEADERS) != 0) {
+                session->continuation_active = false;
+                session->continuation_count = 0;
+                session->continuation_bytes = 0;
                 result = janus_h2_async_session_decode_headers(
                     session, header->stream_id, session->continuation_end_stream, error);
             } else {
                 session->continuation_active = true;
                 session->continuation_stream_id = header->stream_id;
+                session->continuation_count = 1;
+                session->continuation_bytes = fragment_len;
             }
             break;
         }
@@ -1004,11 +1022,19 @@ static int janus_h2_async_session_handle_frame(janus_h2_async_session_t *session
                 header->stream_id != session->continuation_stream_id) {
                 return -EINVAL;
             }
+            if (session->continuation_count >= JANUS_H2_ASYNC_MAX_CONTINUATIONS ||
+                header->length > JANUS_H2_ASYNC_MAX_HEADER_BLOCK - session->continuation_bytes) {
+                return -E2BIG;
+            }
+            session->continuation_count++;
+            session->continuation_bytes += header->length;
             if (janus_buffer_append(&session->header_block, payload, header->length) != 0) {
                 return -ENOMEM;
             }
             if ((header->flags & JANUS_H2_FLAG_END_HEADERS) != 0) {
                 session->continuation_active = false;
+                session->continuation_count = 0;
+                session->continuation_bytes = 0;
                 result = janus_h2_async_session_decode_headers(
                     session, header->stream_id, session->continuation_end_stream, error);
             }

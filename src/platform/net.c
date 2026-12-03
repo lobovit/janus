@@ -378,6 +378,7 @@ int janus_net_init(void) {
 }
 
 void janus_net_shutdown(void) {
+    janus_net_dns_cache_flush();
 #if defined(_WIN32)
     (void)WSACleanup();
 #endif

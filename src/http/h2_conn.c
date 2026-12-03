@@ -6,6 +6,8 @@
 
 #define JANUS_H2_INITIAL_WINDOW 65535
 #define JANUS_H2_MAX_FLOW_WINDOW 0x7fffffffu
+#define JANUS_H2_MAX_CONTINUATIONS 16u
+#define JANUS_H2_MAX_HEADER_BLOCK_BYTES (256u * 1024u)
 
 static int janus_h2_connection_append_frame(janus_buffer_t *output, uint8_t type, uint8_t flags,
                                             uint32_t stream_id, const unsigned char *payload,
@@ -200,6 +202,16 @@ static int janus_h2_connection_handle_headers(janus_h2_connection_t *connection,
     if ((header->flags & JANUS_H2_FLAG_END_HEADERS) == 0) {
         connection->continuation_active = true;
         connection->continuation_stream_id = header->stream_id;
+        connection->continuation_count = 1;
+        connection->continuation_bytes = header->length;
+        if (connection->continuation_bytes > JANUS_H2_MAX_HEADER_BLOCK_BYTES) {
+            return janus_h2_connection_fail(connection, output, JANUS_H2_ERROR_COMPRESSION_ERROR,
+                                            -E2BIG, error);
+        }
+    } else {
+        connection->continuation_active = false;
+        connection->continuation_count = 0;
+        connection->continuation_bytes = 0;
     }
     if ((header->flags & JANUS_H2_FLAG_END_STREAM) != 0) {
         stream->state = JANUS_H2_STREAM_HALF_CLOSED_REMOTE;
@@ -320,6 +332,14 @@ static int janus_h2_connection_handle_continuation(janus_h2_connection_t *connec
         JANUS_ERROR_SET(error, -EINVAL, "unexpected HTTP/2 CONTINUATION");
         return -EINVAL;
     }
+    if (connection->continuation_count >= JANUS_H2_MAX_CONTINUATIONS ||
+        header->length > JANUS_H2_MAX_HEADER_BLOCK_BYTES - connection->continuation_bytes) {
+        JANUS_ERROR_SET(error, -E2BIG, "HTTP/2 header continuation limit exceeded");
+        return janus_h2_connection_fail(connection, output, JANUS_H2_ERROR_COMPRESSION_ERROR,
+                                        -E2BIG, error);
+    }
+    connection->continuation_count++;
+    connection->continuation_bytes += header->length;
     if (connection->stream_handler == NULL) {
         JANUS_ERROR_SET(error, -ENOTSUP, "HTTP/2 stream frames are not wired yet");
         return -ENOTSUP;
@@ -327,6 +347,8 @@ static int janus_h2_connection_handle_continuation(janus_h2_connection_t *connec
     result = connection->stream_handler(connection->stream_user, header, payload, output, error);
     if (result == 0 && (header->flags & JANUS_H2_FLAG_END_HEADERS) != 0) {
         connection->continuation_active = false;
+        connection->continuation_count = 0;
+        connection->continuation_bytes = 0;
     }
     return result;
 }

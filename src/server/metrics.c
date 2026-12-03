@@ -136,7 +136,7 @@ static int janus_metrics_render_upstreams(janus_buffer_t *output) {
     }
     janus_metrics_upstream_release();
     for (index = 0; index < count; index++) {
-        char line[256];
+        char line[512];
         int written =
             snprintf(line, sizeof(line),
                      "janus_metrics_upstream_attempts_total{upstream=\"%s\"} %llu\n"

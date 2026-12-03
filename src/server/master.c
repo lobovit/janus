@@ -6,6 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "janus/core/deadline.h"
+
+#define JANUS_MASTER_DRAIN_TIMEOUT_MS 10000u
+
 #if defined(_WIN32)
 #include "janus/platform/thread.h"
 
@@ -168,6 +172,8 @@ static void janus_master_signal_children(pid_t *pids, bool *alive, size_t count,
 }
 
 static void janus_master_wait_children(pid_t *pids, bool *alive, size_t count) {
+    uint64_t deadline =
+        janus_monotonic_ns() + ((uint64_t)JANUS_MASTER_DRAIN_TIMEOUT_MS * 1000000ULL);
     size_t index;
 
     for (index = 0; index < count; index++) {
@@ -175,17 +181,24 @@ static void janus_master_wait_children(pid_t *pids, bool *alive, size_t count) {
             continue;
         }
         for (;;) {
-            pid_t reaped = waitpid(pids[index], NULL, 0);
+            pid_t reaped = waitpid(pids[index], NULL, WNOHANG);
 
             if (reaped == pids[index] || (reaped < 0 && errno == ECHILD)) {
                 alive[index] = false;
                 break;
             }
-            if (reaped < 0 && errno == EINTR) {
-                continue;
+            if (reaped < 0 && errno != EINTR) {
+                alive[index] = false;
+                break;
             }
-            alive[index] = false;
-            break;
+            if (janus_monotonic_ns() >= deadline) {
+                (void)kill(pids[index], SIGKILL);
+                while (waitpid(pids[index], NULL, 0) < 0 && errno == EINTR) {
+                }
+                alive[index] = false;
+                break;
+            }
+            janus_master_sleep_ms(20);
         }
     }
 }

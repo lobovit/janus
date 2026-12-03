@@ -58,6 +58,8 @@ typedef struct janus_h2_connection {
     size_t stream_capacity;
     uint32_t last_stream_id;
     uint32_t continuation_stream_id;
+    uint32_t continuation_count;
+    size_t continuation_bytes;
     uint32_t refused_streams;
     int64_t recv_window;
     int64_t send_window;

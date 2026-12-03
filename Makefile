@@ -163,11 +163,12 @@ endif
 FUZZ_HTTP1_SRC := tests/fuzz/fuzz_http_parser.c
 FUZZ_JSON_SRC := tests/fuzz/fuzz_json.c
 FUZZ_HPACK_SRC := tests/fuzz/fuzz_hpack.c
+FUZZ_H2_SRC := tests/fuzz/fuzz_h2_conn.c
 
 HEADERS := $(wildcard include/janus/*.h include/janus/core/*.h include/janus/http/*.h \
              include/janus/config/*.h include/janus/platform/*.h tests/*.h)
-ALL_CODE := $(LIB_SRC) $(APP_SRC) $(TEST_SRC) $(FUZZ_HTTP1_SRC) $(FUZZ_JSON_SRC) $(FUZZ_HPACK_SRC) \
-            $(TLS_SRC) $(TLS_TEST_SRC) $(HEADERS)
+ALL_CODE := $(LIB_SRC) $(APP_SRC) $(TEST_SRC) $(FUZZ_HTTP1_SRC) $(FUZZ_JSON_SRC) \
+            $(FUZZ_HPACK_SRC) $(FUZZ_H2_SRC) $(TLS_SRC) $(TLS_TEST_SRC) $(HEADERS)
 
 LIB_OBJ  := $(patsubst %.c,$(BUILD_DIR)/obj/%.o,$(LIB_SRC))
 APP_OBJ  := $(patsubst %.c,$(BUILD_DIR)/obj/%.o,$(APP_SRC))
@@ -229,7 +230,7 @@ endif
 
 LDLIBS += $(PLATFORM_LIBS) $(TLS_LIBS)
 
-.PHONY: all debug release asan ubsan tsan coverage test check integration fuzz-http1 fuzz-json fuzz-hpack fuzz-smoke \
+.PHONY: all debug release asan ubsan tsan coverage test check integration fuzz-http1 fuzz-json fuzz-hpack fuzz-h2 fuzz-smoke \
         format format-check lint analyze clean distclean help install uninstall version examples
 
 all: $(BIN)
@@ -313,10 +314,22 @@ else
 	./build/fuzz/janus_fuzz_hpack build/fuzz/corpus/hpack -max_total_time=$(FUZZ_TIME)
 endif
 
+fuzz-h2:
+ifeq ($(OS),Windows_NT)
+	@echo "[skip] libFuzzer is not supported by the current Windows target."
+else
+	@$(call MKDIR_P,build/fuzz/corpus/h2)
+	@cp -f tests/fuzz/corpus/h2/* build/fuzz/corpus/h2/ 2>/dev/null || true
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=fuzzer,address $(LIB_SRC) $(FUZZ_H2_SRC) \
+		-o build/fuzz/janus_fuzz_h2 $(LDLIBS)
+	./build/fuzz/janus_fuzz_h2 build/fuzz/corpus/h2 -max_total_time=$(FUZZ_TIME)
+endif
+
 fuzz-smoke:
 	@$(MAKE) --no-print-directory fuzz-http1 FUZZ_TIME=20
 	@$(MAKE) --no-print-directory fuzz-json FUZZ_TIME=20
 	@$(MAKE) --no-print-directory fuzz-hpack FUZZ_TIME=20
+	@$(MAKE) --no-print-directory fuzz-h2 FUZZ_TIME=20
 
 PREFIX     ?= /usr/local
 BINDIR     ?= $(PREFIX)/bin
@@ -358,6 +371,7 @@ help:
 	@echo "  fuzz-http1     run the HTTP parser libFuzzer harness (POSIX)"
 	@echo "  fuzz-json      run the JSON parser libFuzzer harness (POSIX)"
 	@echo "  fuzz-hpack     run the HTTP/2 HPACK libFuzzer harness (POSIX)"
+	@echo "  fuzz-h2        run the HTTP/2 frame/state libFuzzer harness (POSIX)"
 	@echo "  fuzz-smoke     run the fuzz harnesses for 20s each"
 	@echo "  install        install $(BIN) into $(BINDIR)"
 	@echo "  clean          remove build/"

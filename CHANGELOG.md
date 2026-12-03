@@ -36,6 +36,24 @@ pre-1.0 convention that breaking changes bump the minor version.
   generation before loading the new configuration. Admin and active health run
   only in the first worker; Windows keeps the threaded model.
 
+### Fixed
+
+- Bound HTTP/2 header continuation count and compressed header-block bytes on
+  both the downstream connection and the async upstream client, preventing
+  unbounded memory growth from CONTINUATION floods.
+- Give HTTP/2 async sessions a single fd/TLS ownership contract so allocation
+  failures cannot double-close the socket or leak the TLS connection.
+- Force-kill master worker processes after a 10-second drain deadline so a
+  worker stuck in a blocking syscall cannot hang reload or shutdown.
+- Size the per-upstream metrics line for long upstream addresses so `/metrics`
+  cannot fail on truncation.
+- Flush the DNS result cache during `janus_net_shutdown`.
+
+### Added
+
+- `fuzz_h2_conn` libFuzzer harness for HTTP/2 frame and connection state,
+  included in `fuzz-smoke`, plus a small seed corpus.
+
 ## [v0.1.1] - 2026-12-03
 
 ### Fixed

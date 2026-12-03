@@ -1340,7 +1340,7 @@ int janus_caddyfile_to_json(const char *text, size_t length, const janus_json_li
     for (;;) {
         char listen[320];
         size_t listen_len;
-        char host[256];
+        char host[256] = {0};
         size_t host_len = 0;
         char path[512];
         size_t path_len = 0;
