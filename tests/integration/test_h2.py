@@ -14,7 +14,35 @@ except ImportError:  # pragma: no cover - dependency is optional for local runs
     H2Connection = None
 
 
-def h2_request(port, method="GET", path="/", body=None):
+def read_h2_response(sock, connection):
+    status = None
+    body = bytearray()
+    trailers = {}
+    ended = False
+    while not ended:
+        data = sock.recv(65535)
+        if not data:
+            break
+        events = connection.receive_data(data)
+        for event in events:
+            if isinstance(event, ResponseReceived):
+                status = int(dict(event.headers)[":status"])
+            elif isinstance(event, DataReceived):
+                body.extend(event.data)
+                connection.acknowledge_received_data(
+                    event.flow_controlled_length, event.stream_id
+                )
+            elif isinstance(event, TrailersReceived):
+                trailers = dict(event.headers)
+            elif isinstance(event, StreamEnded):
+                ended = True
+        pending = connection.data_to_send()
+        if pending:
+            sock.sendall(pending)
+    return ended, status, bytes(body), trailers
+
+
+def h2_request(port, method="GET", path="/", body=None, fragment=0):
     with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
         sock.settimeout(5)
         connection = H2Connection(
@@ -40,37 +68,42 @@ def h2_request(port, method="GET", path="/", body=None):
                     1, body[offset : offset + chunk], end_stream=offset + chunk == len(body)
                 )
                 offset += chunk
-        sock.sendall(connection.data_to_send())
+        payload = connection.data_to_send()
+        if fragment:
+            for offset in range(0, len(payload), fragment):
+                sock.sendall(payload[offset : offset + fragment])
+        else:
+            sock.sendall(payload)
 
-        status = None
-        body = bytearray()
-        trailers = {}
-        ended = False
-        while not ended:
-            data = sock.recv(65535)
-            if not data:
-                break
-            events = connection.receive_data(data)
-            for event in events:
-                if isinstance(event, ResponseReceived):
-                    status = int(dict(event.headers)[":status"])
-                elif isinstance(event, DataReceived):
-                    body.extend(event.data)
-                    connection.acknowledge_received_data(
-                        event.flow_controlled_length, event.stream_id
-                    )
-                elif isinstance(event, TrailersReceived):
-                    trailers = dict(event.headers)
-                elif isinstance(event, StreamEnded):
-                    ended = True
-            pending = connection.data_to_send()
-            if pending:
-                sock.sendall(pending)
-        return ended, status, bytes(body), trailers
+        return read_h2_response(sock, connection)
 
 
 def h2_get(port, path="/"):
     return h2_request(port, path=path)
+
+
+def send_body_flow_controlled(sock, connection, body, stream_id=1):
+    offset = 0
+    while offset < len(body):
+        window = connection.local_flow_control_window(stream_id)
+        if window <= 0:
+            data = sock.recv(65535)
+            if not data:
+                return False
+            connection.receive_data(data)
+            pending = connection.data_to_send()
+            if pending:
+                sock.sendall(pending)
+            continue
+        chunk = min(window, 16384, len(body) - offset)
+        connection.send_data(
+            stream_id,
+            body[offset : offset + chunk],
+            end_stream=offset + chunk == len(body),
+        )
+        sock.sendall(connection.data_to_send())
+        offset += chunk
+    return True
 
 
 class _UpstreamHandler(BaseHTTPRequestHandler):
@@ -257,6 +290,107 @@ class H2Tests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(body, b"hello")
                 self.assertEqual(trailers.get("x-trailer"), "yes")
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
+            thread.join(timeout=5)
+    def test_h2c_fragmented_frames(self):
+        port = free_port()
+        config = f':{port} {{\n    respond "h2c" 200\n}}\n'
+        with Janus(config, [port]):
+            ended, status, body, trailers = h2_request(port, fragment=3)
+            self.assertTrue(ended)
+            self.assertEqual(status, 200)
+            self.assertEqual(body, b"h2c")
+
+    def test_h2c_large_request_body_flow_control(self):
+        upstream = _UpstreamServer(("127.0.0.1", 0), _UpstreamHandler)
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        port = free_port()
+        upstream_port = upstream.server_address[1]
+        config = (
+            f":{port} {{\n"
+            f"    reverse_proxy 127.0.0.1:{upstream_port}\n"
+            f"}}\n"
+        )
+        body = b"z" * 200000
+        try:
+            with Janus(config, [port]):
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                    sock.settimeout(5)
+                    connection = H2Connection(
+                        config=H2Configuration(client_side=True, header_encoding="utf-8")
+                    )
+                    connection.initiate_connection()
+                    sock.sendall(connection.data_to_send())
+                    connection.send_headers(
+                        1,
+                        [
+                            (":method", "POST"),
+                            (":scheme", "http"),
+                            (":authority", f"127.0.0.1:{port}"),
+                            (":path", "/upload"),
+                        ],
+                        end_stream=False,
+                    )
+                    sock.sendall(connection.data_to_send())
+                    self.assertTrue(send_body_flow_controlled(sock, connection, body))
+                    ended, status, response_body, trailers = read_h2_response(sock, connection)
+                    self.assertTrue(ended)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(response_body, b"200000")
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
+            thread.join(timeout=5)
+
+    def test_h2c_reset_stream_keeps_connection(self):
+        upstream = _UpstreamServer(("127.0.0.1", 0), _SlowUpstreamHandler)
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        port = free_port()
+        upstream_port = upstream.server_address[1]
+        config = (
+            f":{port} {{\n"
+            f"    reverse_proxy 127.0.0.1:{upstream_port}\n"
+            f"}}\n"
+        )
+        try:
+            with Janus(config, [port]):
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                    sock.settimeout(5)
+                    connection = H2Connection(
+                        config=H2Configuration(client_side=True, header_encoding="utf-8")
+                    )
+                    connection.initiate_connection()
+                    sock.sendall(connection.data_to_send())
+                    connection.send_headers(
+                        1,
+                        [
+                            (":method", "POST"),
+                            (":scheme", "http"),
+                            (":authority", f"127.0.0.1:{port}"),
+                            (":path", "/cancelled"),
+                        ],
+                        end_stream=False,
+                    )
+                    connection.reset_stream(1)
+                    connection.send_headers(
+                        3,
+                        [
+                            (":method", "GET"),
+                            (":scheme", "http"),
+                            (":authority", f"127.0.0.1:{port}"),
+                            (":path", "/kept"),
+                        ],
+                        end_stream=True,
+                    )
+                    sock.sendall(connection.data_to_send())
+                    ended, status, body, trailers = read_h2_response(sock, connection)
+                    self.assertTrue(ended)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(body, b"async-upstream")
         finally:
             upstream.shutdown()
             upstream.server_close()

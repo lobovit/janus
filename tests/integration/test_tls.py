@@ -1,4 +1,5 @@
 import http.client
+import socket
 import ssl
 import unittest
 
@@ -36,6 +37,81 @@ class TlsListenerTests(unittest.TestCase):
                 self.assertEqual(response.read(), b"secure")
             finally:
                 connection.close()
+        finally:
+            janus.__exit__(None, None, None)
+
+    def test_https_h2_alpn(self):
+        try:
+            from h2.config import H2Configuration
+            from h2.connection import H2Connection
+            from h2.events import DataReceived, ResponseReceived, StreamEnded
+        except ImportError:
+            self.skipTest("the h2 package is required for HTTP/2 tests")
+
+        port = free_port()
+        config = (
+            f":{port} {{\n"
+            "    tls tests/fixtures/tls/test-cert.pem tests/fixtures/tls/test-key.pem\n"
+            '    respond "secure-h2" 200\n'
+            "}\n"
+        )
+        try:
+            janus = Janus(config, [port]).__enter__()
+        except RuntimeError as error:
+            message = str(error)
+            if "TLS" in message or "tls" in message:
+                self.skipTest("Janus was built without TLS support")
+            raise
+
+        try:
+            context = ssl.create_default_context()
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            context.set_alpn_protocols(["h2"])
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+                with context.wrap_socket(raw, server_hostname="127.0.0.1") as sock:
+                    self.assertEqual(sock.selected_alpn_protocol(), "h2")
+                    connection = H2Connection(
+                        config=H2Configuration(client_side=True, header_encoding="utf-8")
+                    )
+                    connection.initiate_connection()
+                    sock.sendall(connection.data_to_send())
+                    connection.send_headers(
+                        1,
+                        [
+                            (":method", "GET"),
+                            (":scheme", "https"),
+                            (":authority", f"127.0.0.1:{port}"),
+                            (":path", "/"),
+                        ],
+                        end_stream=True,
+                    )
+                    sock.sendall(connection.data_to_send())
+
+                    status = None
+                    body = bytearray()
+                    ended = False
+                    while not ended:
+                        data = sock.recv(65535)
+                        if not data:
+                            break
+                        events = connection.receive_data(data)
+                        for event in events:
+                            if isinstance(event, ResponseReceived):
+                                status = int(dict(event.headers)[":status"])
+                            elif isinstance(event, DataReceived):
+                                body.extend(event.data)
+                                connection.acknowledge_received_data(
+                                    event.flow_controlled_length, event.stream_id
+                                )
+                            elif isinstance(event, StreamEnded):
+                                ended = True
+                        pending = connection.data_to_send()
+                        if pending:
+                            sock.sendall(pending)
+                    self.assertTrue(ended)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(bytes(body), b"secure-h2")
         finally:
             janus.__exit__(None, None, None)
 
