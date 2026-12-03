@@ -7,6 +7,22 @@ pre-1.0 convention that breaking changes bump the minor version.
 
 ## [Unreleased]
 
+## [v0.1.1] - 2026-12-03
+
+### Fixed
+
+- Defer HTTP/2 response `END_STREAM` until pending DATA is drained by flow
+  control, preventing stalled large async proxy responses.
+- Mark fixed-length async upstream bodies as complete when the final byte is
+  consumed, avoiding a keep-alive upstream deadlock.
+
+### Changed
+
+- Refresh README and CONTRIBUTING for the v0.1 release surface.
+- Run the Python black-box suite as a CI gate on Linux/Clang and Windows/Clang,
+  with coverage for HTTP/1.1 framing, proxy retries, H2 flow control, reset,
+  trailers, multiplexing and TLS/ALPN.
+- Fix the release workflow to check out the repository before publishing assets.
 ## [v0.1.0] - 2026-12-03
 
 ### Added
