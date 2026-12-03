@@ -266,9 +266,15 @@ int janus_h2_serve_prefix(const janus_router_t *router, janus_io_t *io, const ch
                 !entries[index + 1u].error) {
                 continue;
             }
-            result = janus_h2_dispatch_proxy_step(
-                dispatch, proxy_events[index].stream_id, entries[index + 1u].readable,
-                entries[index + 1u].writable || entries[index + 1u].error, &output, error);
+            if (proxy_events[index].session != NULL) {
+                result = janus_h2_dispatch_proxy_session_step(
+                    dispatch, proxy_events[index].session, entries[index + 1u].readable,
+                    entries[index + 1u].writable || entries[index + 1u].error, &output, error);
+            } else {
+                result = janus_h2_dispatch_proxy_step(
+                    dispatch, proxy_events[index].stream_id, entries[index + 1u].readable,
+                    entries[index + 1u].writable || entries[index + 1u].error, &output, error);
+            }
             if (result != 0) {
                 break;
             }

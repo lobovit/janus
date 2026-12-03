@@ -82,6 +82,15 @@ janus_proxy_async_t *janus_proxy_async_create(const janus_reverse_proxy_config_t
                                               const char *peer, bool client_tls, janus_pool_t *pool,
                                               janus_logger_t *logger, janus_error_t *error);
 void janus_proxy_async_destroy(janus_proxy_async_t *async);
+
+/**
+ * janus_proxy_async_h2_session - Return the HTTP/2 session used by this proxy.
+ *
+ * The returned pointer is NULL for HTTP/1.1 upstreams. It is opaque and only
+ * valid until the async proxy is destroyed or retried.
+ */
+void *janus_proxy_async_h2_session(const janus_proxy_async_t *async);
+bool janus_proxy_async_is_h2(const janus_proxy_async_t *async);
 janus_socket_t janus_proxy_async_fd(const janus_proxy_async_t *async);
 bool janus_proxy_async_want_read(const janus_proxy_async_t *async);
 bool janus_proxy_async_want_write(const janus_proxy_async_t *async);

@@ -36,6 +36,7 @@ typedef struct janus_h2_dispatch_proxy_event {
     janus_socket_t fd;
     bool want_read;
     bool want_write;
+    void *session;
 } janus_h2_dispatch_proxy_event_t;
 
 size_t janus_h2_dispatch_proxy_count(const janus_h2_dispatch_t *dispatch);
@@ -43,5 +44,8 @@ size_t janus_h2_dispatch_proxy_events(const janus_h2_dispatch_t *dispatch,
                                       janus_h2_dispatch_proxy_event_t *events, size_t capacity);
 int janus_h2_dispatch_proxy_step(janus_h2_dispatch_t *dispatch, uint32_t stream_id, bool readable,
                                  bool writable, janus_buffer_t *output, janus_error_t *error);
+int janus_h2_dispatch_proxy_session_step(janus_h2_dispatch_t *dispatch, void *session,
+                                         bool readable, bool writable, janus_buffer_t *output,
+                                         janus_error_t *error);
 
 #endif /* JANUS_HTTP_H2_DISPATCH_H */

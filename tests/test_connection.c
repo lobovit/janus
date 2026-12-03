@@ -1243,6 +1243,167 @@ cleanup:
     return result;
 }
 
+int test_connection_proxy_h2c_async(void) {
+    const char *paths[] = {"/"};
+    janus_match_set_t match;
+    janus_respond_config_t respond;
+    janus_handler_config_t handler;
+    janus_route_config_t route;
+    janus_server_config_t server_config;
+    jt_connection_h2c_server_t server;
+    janus_pool_t *pool = janus_pool_create(0);
+    janus_router_t *router = NULL;
+    janus_upstream_config_t upstream;
+    janus_reverse_proxy_config_t proxy;
+    janus_http_request_t request;
+    janus_proxy_async_t *async = NULL;
+    janus_proxy_async_response_t response;
+    janus_error_t error;
+    janus_thread_t thread;
+    janus_socket_t listener = JANUS_INVALID_SOCKET;
+    uint16_t upstream_port = 0;
+    char address[64];
+    unsigned char body[32];
+    size_t body_total = 0;
+    bool body_done = false;
+    bool thread_started = false;
+    int result = 1;
+
+#define JT_H2C_ASYNC_CHECK(condition)                                                              \
+    do {                                                                                           \
+        if (!(condition)) {                                                                        \
+            (void)fprintf(stderr, "  %s:%d: H2C async proxy check failed: %s\n", __FILE__,         \
+                          __LINE__, #condition);                                                   \
+            goto cleanup;                                                                          \
+        }                                                                                          \
+    } while (0)
+
+    memset(&match, 0, sizeof(match));
+    memset(&respond, 0, sizeof(respond));
+    memset(&handler, 0, sizeof(handler));
+    memset(&route, 0, sizeof(route));
+    memset(&server_config, 0, sizeof(server_config));
+    memset(&server, 0, sizeof(server));
+    match.paths = paths;
+    match.path_count = 1;
+    respond.status = 200;
+    respond.body = "h2c-upstream";
+    respond.body_len = 12;
+    handler.type = JANUS_HANDLER_RESPOND;
+    handler.as.respond = respond;
+    route.matches = &match;
+    route.match_count = 1;
+    route.handlers = &handler;
+    route.handler_count = 1;
+    server_config.routes = &route;
+    server_config.route_count = 1;
+
+    JT_H2C_ASYNC_CHECK(pool != NULL);
+    router = janus_router_create(pool, &server_config, &error);
+    JT_H2C_ASYNC_CHECK(router != NULL);
+    JT_H2C_ASYNC_CHECK(janus_net_listen("127.0.0.1", 0, 4, &listener, &error) == 0);
+    JT_H2C_ASYNC_CHECK(janus_net_local_port(listener, &upstream_port, &error) == 0);
+    (void)snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned int)upstream_port);
+    memset(&upstream, 0, sizeof(upstream));
+    upstream.address = address;
+    upstream.address_len = strlen(address);
+    upstream.host = "127.0.0.1";
+    upstream.host_len = 9;
+    upstream.port = upstream_port;
+    upstream.weight = 1;
+    upstream.h2c = true;
+    memset(&proxy, 0, sizeof(proxy));
+    proxy.upstreams = &upstream;
+    proxy.upstream_count = 1;
+    proxy.lb_policy = JANUS_LB_ROUND_ROBIN;
+    janus_http_request_init(&request, pool);
+    request.method = JANUS_HTTP_METHOD_GET;
+    request.method_name = "GET";
+    request.method_len = 3;
+    request.path = "/";
+    request.path_len = 1;
+    request.host = "example.com";
+    request.host_len = 11;
+    request.target = "/";
+    request.target_len = 1;
+    request.target_form = JANUS_HTTP_TARGET_FORM_ORIGIN;
+    request.version = JANUS_HTTP_VERSION_11;
+    request.keep_alive = true;
+
+    server.listener = listener;
+    server.router = router;
+    JT_H2C_ASYNC_CHECK(janus_thread_create(&thread, jt_connection_h2c_server_main, &server) == 0);
+    thread_started = true;
+    janus_http_proxy_shutdown();
+    async =
+        janus_proxy_async_create(&proxy, &request, NULL, 0, NULL, NULL, false, pool, NULL, &error);
+    JT_H2C_ASYNC_CHECK(async != NULL);
+    for (int iteration = 0; iteration < 200 && !janus_proxy_async_headers_ready(async);
+         iteration++) {
+        janus_poll_entry_t entry = {0};
+
+        entry.fd = janus_proxy_async_fd(async);
+        entry.want_read = janus_proxy_async_want_read(async);
+        entry.want_write = janus_proxy_async_want_write(async);
+        JT_H2C_ASYNC_CHECK(entry.want_read || entry.want_write);
+        JT_H2C_ASYNC_CHECK(janus_poll_wait(&entry, 1, 1000, &error) > 0);
+        JT_H2C_ASYNC_CHECK(janus_proxy_async_step(async, entry.readable, entry.writable, &error) ==
+                           0);
+    }
+    JT_H2C_ASYNC_CHECK(janus_proxy_async_headers_ready(async));
+    JT_H2C_ASYNC_CHECK(janus_proxy_async_response(async, &response));
+    JT_H2C_ASYNC_CHECK(response.status == 200);
+    for (int iteration = 0; iteration < 200 && !body_done; iteration++) {
+        size_t produced = 0;
+
+        JT_H2C_ASYNC_CHECK(janus_proxy_async_read_body(async, body + body_total,
+                                                       sizeof(body) - body_total, &produced,
+                                                       &body_done, &error) == 0);
+        body_total += produced;
+        if (body_done || janus_proxy_async_has_buffered(async)) {
+            continue;
+        }
+        {
+            janus_poll_entry_t entry = {0};
+
+            entry.fd = janus_proxy_async_fd(async);
+            entry.want_read = janus_proxy_async_want_read(async);
+            entry.want_write = janus_proxy_async_want_write(async);
+            JT_H2C_ASYNC_CHECK(entry.want_read || entry.want_write);
+            JT_H2C_ASYNC_CHECK(janus_poll_wait(&entry, 1, 1000, &error) > 0);
+            JT_H2C_ASYNC_CHECK(
+                janus_proxy_async_step(async, entry.readable, entry.writable, &error) == 0);
+        }
+    }
+    JT_H2C_ASYNC_CHECK(body_done);
+    JT_H2C_ASYNC_CHECK(body_total == 12);
+    JT_H2C_ASYNC_CHECK(memcmp(body, "h2c-upstream", 12) == 0);
+    result = 0;
+
+cleanup:
+    if (async != NULL) {
+        janus_proxy_async_destroy(async);
+    }
+    janus_http_proxy_shutdown();
+    if (thread_started) {
+        janus_net_close(listener);
+        listener = JANUS_INVALID_SOCKET;
+        (void)janus_thread_join(&thread);
+        if (server.result != 0) {
+            result = 1;
+        }
+    }
+    if (router != NULL) {
+        janus_router_destroy(router);
+    }
+    if (pool != NULL) {
+        janus_pool_destroy(pool);
+    }
+    janus_net_close(listener);
+#undef JT_H2C_ASYNC_CHECK
+    return result;
+}
+
 int test_connection_proxy_async(void) {
     static const char mock_response[] =
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-Async: yes\r\n\r\nok";

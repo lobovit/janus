@@ -597,9 +597,24 @@ size_t janus_h2_dispatch_proxy_events(const janus_h2_dispatch_t *dispatch,
     }
     for (index = 0; index < dispatch->stream_count; index++) {
         const janus_h2_dispatch_stream_t *stream = &dispatch->streams[index];
+        void *session;
+        size_t emitted;
+        bool duplicate = false;
 
         if (stream->async_proxy == NULL) {
             continue;
+        }
+        session = janus_proxy_async_h2_session(stream->async_proxy);
+        if (session != NULL) {
+            for (emitted = 0; emitted < count; emitted++) {
+                if (events[emitted].session == session) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) {
+                continue;
+            }
         }
         if (count >= capacity) {
             break;
@@ -608,6 +623,7 @@ size_t janus_h2_dispatch_proxy_events(const janus_h2_dispatch_t *dispatch,
         events[count].fd = janus_proxy_async_fd(stream->async_proxy);
         events[count].want_read = janus_proxy_async_want_read(stream->async_proxy);
         events[count].want_write = janus_proxy_async_want_write(stream->async_proxy);
+        events[count].session = session;
         count++;
     }
     return count;
@@ -721,6 +737,34 @@ int janus_h2_dispatch_proxy_step(janus_h2_dispatch_t *dispatch, uint32_t stream_
     }
     return 0;
 }
+int janus_h2_dispatch_proxy_session_step(janus_h2_dispatch_t *dispatch, void *session,
+                                         bool readable, bool writable, janus_buffer_t *output,
+                                         janus_error_t *error) {
+    size_t index;
+
+    if (dispatch == NULL || session == NULL || output == NULL) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid HTTP/2 session step arguments");
+        return -EINVAL;
+    }
+    for (index = 0; index < dispatch->stream_count; index++) {
+        janus_h2_dispatch_stream_t *stream = &dispatch->streams[index];
+
+        if (stream->async_proxy == NULL ||
+            janus_proxy_async_h2_session(stream->async_proxy) != session) {
+            continue;
+        }
+        {
+            int result = janus_h2_dispatch_proxy_step(dispatch, stream->stream_id, readable,
+                                                      writable, output, error);
+
+            if (result != 0) {
+                return result;
+            }
+        }
+    }
+    return 0;
+}
+
 janus_h2_dispatch_t *janus_h2_dispatch_create(const janus_router_t *router,
                                               janus_h2_connection_t *connection,
                                               const janus_http_limits_t *limits,

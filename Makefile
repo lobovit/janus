@@ -98,6 +98,7 @@ LIB_SRC := \
   src/http/h2_dispatch.c \
   src/http/h2_serve.c \
   src/http/h2_client.c \
+  src/http/h2_client_async.c \
   src/http/status.c \
   src/http/limits.c \
   src/http/method.c \

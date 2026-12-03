@@ -9,6 +9,7 @@
 #include "janus/core/deadline.h"
 #include "janus/http/body.h"
 #include "janus/http/h2_client.h"
+#include "janus/http/h2_client_async.h"
 #include "janus/http/h2_response.h"
 #include "janus/http/headers.h"
 #include "janus/http/limits.h"
@@ -399,6 +400,7 @@ void janus_http_proxy_shutdown(void) {
         free(health_entry);
         health_entry = next;
     }
+    janus_h2_async_shutdown();
 #if defined(JANUS_TLS)
     janus_tls_client_context_destroy(janus_proxy_tls_verify);
     janus_tls_client_context_destroy(janus_proxy_tls_insecure);
@@ -1875,6 +1877,19 @@ struct janus_proxy_async {
     bool decoder_initialized;
     bool body_done;
     uint64_t body_remaining;
+    bool idempotent;
+    bool request_started;
+    bool request_body_sent;
+    bool response_headers_ready;
+    bool retryable_error;
+    size_t attempt;
+    size_t start_index;
+    size_t max_attempts;
+    bool is_h2;
+    janus_h2_async_context_t *h2_context;
+    janus_h2_async_session_t *h2_session;
+    janus_h2_async_stream_t *h2_stream;
+    uint64_t h2_generation;
 };
 
 static const char *janus_proxy_async_connect_host(const janus_upstream_config_t *upstream,
@@ -2121,6 +2136,217 @@ static int janus_proxy_async_pump_body(janus_proxy_async_t *async, bool readable
     }
     return 0;
 }
+static bool janus_proxy_async_upstream_supported(const janus_upstream_config_t *upstream) {
+#if !defined(JANUS_TLS)
+    if (upstream->tls) {
+        return false;
+    }
+#else
+    (void)upstream;
+#endif
+    return true;
+}
+
+static int janus_proxy_async_try_upstream(janus_proxy_async_t *async, size_t index,
+                                          janus_error_t *error) {
+    const janus_upstream_config_t *upstream = &async->config->upstreams[index];
+    char connect_host[256];
+    const char *host;
+    janus_error_t local_error;
+    int result;
+
+    if (!janus_proxy_health_available(upstream)) {
+        JANUS_ERROR_SET(error, -EHOSTUNREACH, "upstream is marked down");
+        return -EHOSTUNREACH;
+    }
+    if (!janus_proxy_async_upstream_supported(upstream)) {
+        JANUS_ERROR_SET(error, -ENOTSUP, "upstream requires a TLS-enabled build");
+        return -ENOTSUP;
+    }
+
+    if (upstream->h2c) {
+        janus_h2_async_session_t *session;
+        janus_h2_async_stream_t *stream = NULL;
+
+        if (async->h2_context == NULL) {
+            async->h2_context = janus_h2_async_context_get();
+        }
+        if (async->h2_context == NULL) {
+            JANUS_ERROR_SET(error, -ENOMEM, "out of memory creating HTTP/2 async context");
+            return -ENOMEM;
+        }
+        session = janus_h2_async_session_acquire(async->h2_context, upstream);
+        if (session == NULL) {
+            session = janus_h2_async_session_connect(async->h2_context, upstream, error);
+            if (session == NULL) {
+                janus_proxy_health_record(upstream, false);
+                return error != NULL && error->code != 0 ? error->code : -EIO;
+            }
+        }
+        result = janus_h2_async_session_start_stream(session, async->request, "http", async->body,
+                                                     async->body_length, async->trailers,
+                                                     async->pool, &stream, error);
+        if (result != 0) {
+            return result;
+        }
+        async->is_h2 = true;
+        async->h2_session = session;
+        async->h2_stream = stream;
+        async->h2_generation = janus_h2_async_session_generation(session);
+        async->upstream = upstream;
+        async->state = JANUS_PROXY_ASYNC_SENDING;
+        return 0;
+    }
+    if (upstream->tls) {
+        janus_h2_async_session_t *session = NULL;
+
+        if (async->h2_context == NULL) {
+            async->h2_context = janus_h2_async_context_get();
+        }
+        if (async->h2_context != NULL) {
+            session = janus_h2_async_session_acquire(async->h2_context, upstream);
+        }
+        if (session != NULL) {
+            janus_h2_async_stream_t *stream = NULL;
+
+            result = janus_h2_async_session_start_stream(
+                session, async->request, "https", async->body, async->body_length, async->trailers,
+                async->pool, &stream, error);
+            if (result == 0) {
+                async->is_h2 = true;
+                async->h2_session = session;
+                async->h2_stream = stream;
+                async->h2_generation = janus_h2_async_session_generation(session);
+                async->upstream = upstream;
+                async->state = JANUS_PROXY_ASYNC_SENDING;
+                return 0;
+            }
+        }
+    }
+
+    janus_buffer_clear(&async->outgoing);
+    result = janus_proxy_build_request(async->request, upstream, async->body, async->body_length,
+                                       async->trailers, async->peer, async->client_tls,
+                                       &async->outgoing, error);
+    if (result != 0) {
+        return result;
+    }
+    host = janus_proxy_async_connect_host(upstream, connect_host, sizeof(connect_host), error);
+    if (host == NULL) {
+        return -EINVAL;
+    }
+    janus_error_clear(&local_error);
+    result = janus_net_connect(host, upstream->port, true, &async->fd, &local_error);
+    if (result != 0 && result != -EINPROGRESS) {
+        if (janus_net_is_valid(async->fd)) {
+            janus_net_close(async->fd);
+            async->fd = JANUS_INVALID_SOCKET;
+        }
+        janus_proxy_health_record(upstream, false);
+        JANUS_ERROR_SET(error, result, "async upstream connect failed: %s", local_error.message);
+        return result;
+    }
+    (void)janus_net_set_nonblocking(async->fd, true);
+    (void)janus_net_set_nodelay(async->fd, true);
+    janus_io_init(&async->io, async->fd);
+    async->upstream = upstream;
+    async->state = JANUS_PROXY_ASYNC_CONNECTING;
+    return 0;
+}
+
+static int janus_proxy_async_start_attempt(janus_proxy_async_t *async, janus_error_t *error) {
+    size_t count = async->config->upstream_count;
+    size_t base;
+    size_t offset;
+    int last_error = -EIO;
+
+    if (count == 0) {
+        JANUS_ERROR_SET(error, -EINVAL, "reverse_proxy has no upstreams");
+        return -EINVAL;
+    }
+    base = (async->start_index + async->attempt) % count;
+    for (offset = 0; offset < count; offset++) {
+        size_t index = (base + offset) % count;
+        int result = janus_proxy_async_try_upstream(async, index, error);
+
+        if (result == 0) {
+            return 0;
+        }
+        last_error = result;
+    }
+    JANUS_ERROR_SET(error, last_error, "no async upstream could be reached");
+    return last_error;
+}
+
+static bool janus_proxy_async_can_retry(const janus_proxy_async_t *async) {
+    if (async->response_headers_ready) {
+        return false;
+    }
+    if (async->attempt + 1u >= async->max_attempts) {
+        return false;
+    }
+    if (async->is_h2) {
+        if (!async->retryable_error || async->h2_stream == NULL) {
+            return false;
+        }
+        if (!async->idempotent && janus_h2_async_stream_body_bytes_sent(async->h2_stream) != 0) {
+            return false;
+        }
+    } else if (async->request_started && !async->idempotent) {
+        return false;
+    }
+    return true;
+}
+
+static void janus_proxy_async_release_connection(janus_proxy_async_t *async) {
+    if (async->is_h2) {
+        if (async->h2_stream != NULL) {
+            janus_h2_async_session_release_stream(async->h2_stream);
+        }
+        async->h2_stream = NULL;
+        async->h2_session = NULL;
+        async->is_h2 = false;
+        async->fd = JANUS_INVALID_SOCKET;
+        return;
+    }
+#if defined(JANUS_TLS)
+    if (async->io.tls != NULL) {
+        janus_io_tls_destroy(&async->io);
+    } else if (async->tls != NULL) {
+        janus_tls_connection_destroy((janus_tls_connection_t *)async->tls);
+    }
+#endif
+    async->tls = NULL;
+    if (janus_net_is_valid(async->fd)) {
+        janus_net_close(async->fd);
+    }
+    async->fd = JANUS_INVALID_SOCKET;
+}
+
+static int janus_proxy_async_restart(janus_proxy_async_t *async, janus_error_t *error) {
+    janus_proxy_async_release_connection(async);
+    if (async->decoder_initialized) {
+        janus_http_body_decoder_destroy(&async->decoder);
+        async->decoder_initialized = false;
+    }
+    janus_buffer_clear(&async->outgoing);
+    janus_buffer_clear(&async->incoming);
+    janus_buffer_clear(&async->body_pending);
+    memset(&async->meta, 0, sizeof(async->meta));
+    async->state = JANUS_PROXY_ASYNC_ERROR;
+    async->body_done = false;
+    async->body_remaining = 0;
+    async->tls_handshake_done = false;
+    async->tls_want_write = false;
+    async->request_started = false;
+    async->request_body_sent = false;
+    async->response_headers_ready = false;
+    async->retryable_error = false;
+    async->h2_generation = 0;
+    async->attempt++;
+    return janus_proxy_async_start_attempt(async, error);
+}
+
 janus_proxy_async_t *janus_proxy_async_create(const janus_reverse_proxy_config_t *config,
                                               const janus_http_request_t *request,
                                               const unsigned char *body, size_t body_length,
@@ -2128,10 +2354,6 @@ janus_proxy_async_t *janus_proxy_async_create(const janus_reverse_proxy_config_t
                                               const char *peer, bool client_tls, janus_pool_t *pool,
                                               janus_logger_t *logger, janus_error_t *error) {
     janus_proxy_async_t *async;
-    size_t start_index;
-    size_t attempt;
-    int last_error = -EIO;
-    bool any_available = false;
 
     if (config == NULL || request == NULL || pool == NULL || config->upstream_count == 0 ||
         config->upstreams == NULL) {
@@ -2154,6 +2376,13 @@ janus_proxy_async_t *janus_proxy_async_create(const janus_reverse_proxy_config_t
     async->logger = logger;
     async->fd = JANUS_INVALID_SOCKET;
     async->state = JANUS_PROXY_ASYNC_ERROR;
+    async->idempotent = janus_proxy_method_idempotent(request);
+    async->max_attempts = config->upstream_count + (async->idempotent ? config->retries : 0u);
+    if (async->max_attempts < 1u) {
+        async->max_attempts = 1u;
+    }
+    async->start_index = janus_proxy_select_start(config, peer);
+    async->attempt = 0;
     if (janus_buffer_init(&async->outgoing, 512) != 0 ||
         janus_buffer_init(&async->incoming, 1024) != 0 ||
         janus_buffer_init(&async->body_pending, 4096) != 0) {
@@ -2161,83 +2390,18 @@ janus_proxy_async_t *janus_proxy_async_create(const janus_reverse_proxy_config_t
         janus_proxy_async_destroy(async);
         return NULL;
     }
-    start_index = janus_proxy_select_start(config, peer);
-    for (attempt = 0; attempt < config->upstream_count; attempt++) {
-        size_t index = (start_index + attempt) % config->upstream_count;
-        const janus_upstream_config_t *upstream = &config->upstreams[index];
-        char connect_host[256];
-        const char *host;
-        janus_error_t local_error;
-        int result;
-
-        if (!janus_proxy_health_available(upstream)) {
-            continue;
-        }
-        any_available = true;
-        if (upstream->h2c) {
-            last_error = -ENOTSUP;
-            continue;
-        }
-#if !defined(JANUS_TLS)
-        if (upstream->tls) {
-            last_error = -ENOTSUP;
-            continue;
-        }
-#endif
-        janus_buffer_clear(&async->outgoing);
-        result = janus_proxy_build_request(request, upstream, body, body_length, trailers, peer,
-                                           client_tls, &async->outgoing, error);
-        if (result != 0) {
-            janus_proxy_async_destroy(async);
-            return NULL;
-        }
-        host = janus_proxy_async_connect_host(upstream, connect_host, sizeof(connect_host), error);
-        if (host == NULL) {
-            janus_proxy_async_destroy(async);
-            return NULL;
-        }
-        janus_error_clear(&local_error);
-        result = janus_net_connect(host, upstream->port, true, &async->fd, &local_error);
-        if (result != 0 && result != -EINPROGRESS) {
-            if (janus_net_is_valid(async->fd)) {
-                janus_net_close(async->fd);
-                async->fd = JANUS_INVALID_SOCKET;
-            }
-            last_error = result;
-            janus_proxy_health_record(upstream, false);
-            continue;
-        }
-        (void)janus_net_set_nonblocking(async->fd, true);
-        (void)janus_net_set_nodelay(async->fd, true);
-        janus_io_init(&async->io, async->fd);
-        async->upstream = upstream;
-        async->state = JANUS_PROXY_ASYNC_CONNECTING;
-        return async;
-    }
-    janus_proxy_async_destroy(async);
-    if (!any_available) {
-        JANUS_ERROR_SET(error, -EHOSTUNREACH, "no healthy upstreams available");
+    if (janus_proxy_async_start_attempt(async, error) != 0) {
+        janus_proxy_async_destroy(async);
         return NULL;
     }
-    JANUS_ERROR_SET(error, last_error, "no upstream supports async proxying");
-    return NULL;
+    return async;
 }
 
 void janus_proxy_async_destroy(janus_proxy_async_t *async) {
     if (async == NULL) {
         return;
     }
-#if defined(JANUS_TLS)
-    if (async->io.tls != NULL) {
-        janus_io_tls_destroy(&async->io);
-    } else if (async->tls != NULL) {
-        janus_tls_connection_destroy((janus_tls_connection_t *)async->tls);
-        async->tls = NULL;
-    }
-#endif
-    if (janus_net_is_valid(async->fd)) {
-        janus_net_close(async->fd);
-    }
+    janus_proxy_async_release_connection(async);
     if (async->decoder_initialized) {
         janus_http_body_decoder_destroy(&async->decoder);
     }
@@ -2247,13 +2411,30 @@ void janus_proxy_async_destroy(janus_proxy_async_t *async) {
     free(async);
 }
 
+void *janus_proxy_async_h2_session(const janus_proxy_async_t *async) {
+    return async != NULL && async->is_h2 ? (void *)async->h2_session : NULL;
+}
+
+bool janus_proxy_async_is_h2(const janus_proxy_async_t *async) {
+    return async != NULL && async->is_h2;
+}
+
 janus_socket_t janus_proxy_async_fd(const janus_proxy_async_t *async) {
-    return async != NULL ? async->fd : JANUS_INVALID_SOCKET;
+    if (async == NULL) {
+        return JANUS_INVALID_SOCKET;
+    }
+    if (async->is_h2) {
+        return janus_h2_async_session_fd(async->h2_session);
+    }
+    return async->fd;
 }
 
 bool janus_proxy_async_want_read(const janus_proxy_async_t *async) {
     if (async == NULL) {
         return false;
+    }
+    if (async->is_h2) {
+        return janus_h2_async_session_want_read(async->h2_session);
     }
     if (async->state == JANUS_PROXY_ASYNC_READING_HEADERS ||
         async->state == JANUS_PROXY_ASYNC_TLS_HANDSHAKE) {
@@ -2268,6 +2449,9 @@ bool janus_proxy_async_want_write(const janus_proxy_async_t *async) {
     if (async == NULL) {
         return false;
     }
+    if (async->is_h2) {
+        return janus_h2_async_session_want_write(async->h2_session);
+    }
     if (async->state == JANUS_PROXY_ASYNC_TLS_HANDSHAKE) {
         return async->tls_want_write;
     }
@@ -2275,8 +2459,83 @@ bool janus_proxy_async_want_write(const janus_proxy_async_t *async) {
            async->state == JANUS_PROXY_ASYNC_SENDING;
 }
 
-int janus_proxy_async_step(janus_proxy_async_t *async, bool readable, bool writable,
-                           janus_error_t *error) {
+#if defined(JANUS_TLS)
+static int janus_proxy_async_adopt_h2(janus_proxy_async_t *async, janus_error_t *error) {
+    janus_h2_async_session_t *session;
+    janus_h2_async_stream_t *stream = NULL;
+    int result;
+
+    if (async->h2_context == NULL) {
+        async->h2_context = janus_h2_async_context_get();
+    }
+    if (async->h2_context == NULL) {
+        JANUS_ERROR_SET(error, -ENOMEM, "out of memory creating HTTP/2 async context");
+        return -ENOMEM;
+    }
+    session = janus_h2_async_session_adopt(async->h2_context, async->upstream, async->fd,
+                                           async->tls, error);
+    async->tls = NULL;
+    async->io.tls = NULL;
+    async->fd = JANUS_INVALID_SOCKET;
+    if (session == NULL) {
+        return error != NULL && error->code != 0 ? error->code : -EIO;
+    }
+    result = janus_h2_async_session_start_stream(session, async->request, "https", async->body,
+                                                 async->body_length, async->trailers, async->pool,
+                                                 &stream, error);
+    if (result != 0) {
+        return result;
+    }
+    janus_buffer_clear(&async->outgoing);
+    async->is_h2 = true;
+    async->h2_session = session;
+    async->h2_stream = stream;
+    async->h2_generation = janus_h2_async_session_generation(session);
+    async->state = JANUS_PROXY_ASYNC_SENDING;
+    return 0;
+}
+#endif
+
+static int janus_proxy_async_h2_step(janus_proxy_async_t *async, bool readable, bool writable,
+                                     janus_error_t *error) {
+    bool retryable = false;
+    int result = 0;
+
+    if (async->h2_stream == NULL || async->h2_session == NULL) {
+        JANUS_ERROR_SET(error, -EIO, "HTTP/2 async proxy has no active stream");
+        return -EIO;
+    }
+    result = janus_h2_async_session_step(async->h2_session, readable, writable, error);
+    async->h2_generation = janus_h2_async_session_generation(async->h2_session);
+    if (result != 0 && !janus_h2_async_stream_failed(async->h2_stream, NULL)) {
+        async->retryable_error = true;
+        return result;
+    }
+    if (janus_h2_async_stream_failed(async->h2_stream, &retryable)) {
+        async->retryable_error = retryable;
+        JANUS_ERROR_SET(error, -ECONNRESET, "HTTP/2 async upstream stream failed");
+        return -ECONNRESET;
+    }
+    if (!async->response_headers_ready && janus_h2_async_stream_headers_ready(async->h2_stream)) {
+        const janus_http_headers_t *headers = janus_h2_async_stream_headers(async->h2_stream);
+
+        memset(&async->meta, 0, sizeof(async->meta));
+        async->meta.status = janus_h2_async_stream_status(async->h2_stream);
+        if (headers != NULL) {
+            async->meta.headers = *headers;
+        } else {
+            janus_http_headers_init(&async->meta.headers, async->pool);
+        }
+        async->meta.upstream_version = JANUS_HTTP_VERSION_11;
+        async->meta.keep_alive = true;
+        async->response_headers_ready = true;
+        janus_proxy_health_record(async->upstream, true);
+    }
+    return 0;
+}
+
+static int janus_proxy_async_h1_step(janus_proxy_async_t *async, bool readable, bool writable,
+                                     janus_error_t *error) {
     if (async == NULL || async->state == JANUS_PROXY_ASYNC_ERROR) {
         JANUS_ERROR_SET(error, -EINVAL, "invalid async proxy state");
         return -EINVAL;
@@ -2300,7 +2559,7 @@ int janus_proxy_async_step(janus_proxy_async_t *async, bool readable, bool writa
             const char *server_name = async->upstream->tls_server_name != NULL
                                           ? async->upstream->tls_server_name
                                           : async->upstream->host;
-            static const char *const http1_alpn[] = {"http/1.1"};
+            static const char *const upstream_alpn[] = {"h2", "http/1.1"};
 
             if (context == NULL) {
                 async->state = JANUS_PROXY_ASYNC_ERROR;
@@ -2311,7 +2570,7 @@ int janus_proxy_async_step(janus_proxy_async_t *async, bool readable, bool writa
                                             (janus_tls_connection_t **)&async->tls, error);
             if (result == 0) {
                 result = janus_tls_connection_set_alpn((janus_tls_connection_t *)async->tls,
-                                                       http1_alpn, 1, error);
+                                                       upstream_alpn, 2, error);
             }
             if (result != 0) {
                 janus_proxy_health_record(async->upstream, false);
@@ -2356,10 +2615,13 @@ int janus_proxy_async_step(janus_proxy_async_t *async, bool readable, bool writa
             if (janus_tls_connection_selected_alpn((janus_tls_connection_t *)async->tls, &alpn,
                                                    &alpn_len) == 0 &&
                 alpn_len == 2 && memcmp(alpn, "h2", 2) == 0) {
-                janus_proxy_health_record(async->upstream, false);
+                int adopt_result = janus_proxy_async_adopt_h2(async, error);
+
+                if (adopt_result == 0) {
+                    return 0;
+                }
                 async->state = JANUS_PROXY_ASYNC_ERROR;
-                JANUS_ERROR_SET(error, -ENOTSUP, "async upstream requires HTTP/1.1");
-                return -ENOTSUP;
+                return adopt_result;
             }
         }
         janus_io_set_tls(&async->io, async->tls);
@@ -2392,7 +2654,9 @@ int janus_proxy_async_step(janus_proxy_async_t *async, bool readable, bool writa
                 return code;
             }
             janus_buffer_consume(&async->outgoing, written);
+            async->request_started = true;
         }
+        async->request_body_sent = true;
         async->state = JANUS_PROXY_ASYNC_READING_HEADERS;
     }
     if (async->state == JANUS_PROXY_ASYNC_READING_HEADERS) {
@@ -2444,6 +2708,7 @@ int janus_proxy_async_step(janus_proxy_async_t *async, bool readable, bool writa
                 }
                 janus_buffer_consume(&async->incoming, header_end + 4u);
                 janus_proxy_health_record(async->upstream, true);
+                async->response_headers_ready = true;
                 async->state = JANUS_PROXY_ASYNC_HEADERS;
                 result = janus_proxy_async_setup_body(async, error);
                 if (result != 0) {
@@ -2466,10 +2731,40 @@ int janus_proxy_async_step(janus_proxy_async_t *async, bool readable, bool writa
     return 0;
 }
 
+int janus_proxy_async_step(janus_proxy_async_t *async, bool readable, bool writable,
+                           janus_error_t *error) {
+    int result;
+
+    if (async == NULL) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid async proxy");
+        return -EINVAL;
+    }
+    if (async->is_h2) {
+        result = janus_proxy_async_h2_step(async, readable, writable, error);
+    } else {
+        result = janus_proxy_async_h1_step(async, readable, writable, error);
+    }
+    if (result != 0 && janus_proxy_async_can_retry(async)) {
+        janus_error_t retry_error;
+
+        janus_error_clear(&retry_error);
+        if (janus_proxy_async_restart(async, &retry_error) == 0) {
+            janus_error_clear(error);
+            return 0;
+        }
+    }
+    return result;
+}
+
 bool janus_proxy_async_headers_ready(const janus_proxy_async_t *async) {
-    return async != NULL &&
-           (async->state == JANUS_PROXY_ASYNC_HEADERS || async->state == JANUS_PROXY_ASYNC_BODY ||
-            async->state == JANUS_PROXY_ASYNC_BODY_DONE);
+    if (async == NULL) {
+        return false;
+    }
+    if (async->is_h2) {
+        return janus_h2_async_stream_headers_ready(async->h2_stream);
+    }
+    return async->state == JANUS_PROXY_ASYNC_HEADERS || async->state == JANUS_PROXY_ASYNC_BODY ||
+           async->state == JANUS_PROXY_ASYNC_BODY_DONE;
 }
 
 bool janus_proxy_async_response(const janus_proxy_async_t *async,
@@ -2491,13 +2786,23 @@ bool janus_proxy_async_has_buffered(const janus_proxy_async_t *async) {
     if (async == NULL) {
         return false;
     }
+    if (async->is_h2) {
+        return janus_h2_async_stream_pending_body(async->h2_stream) != 0 ||
+               janus_h2_async_stream_done(async->h2_stream);
+    }
     return janus_buffer_length(&async->body_pending) != 0 ||
            janus_buffer_length(&async->incoming) != 0 ||
            async->state == JANUS_PROXY_ASYNC_BODY_DONE;
 }
 
 bool janus_proxy_async_body_done(const janus_proxy_async_t *async) {
-    return async != NULL && async->body_done && janus_buffer_length(&async->body_pending) == 0;
+    if (async == NULL) {
+        return false;
+    }
+    if (async->is_h2) {
+        return janus_h2_async_stream_body_done(async->h2_stream);
+    }
+    return async->body_done && janus_buffer_length(&async->body_pending) == 0;
 }
 
 int janus_proxy_async_read_body(janus_proxy_async_t *async, void *buffer, size_t capacity,
@@ -2507,6 +2812,10 @@ int janus_proxy_async_read_body(janus_proxy_async_t *async, void *buffer, size_t
     if (async == NULL || produced == NULL || done == NULL || (capacity != 0 && buffer == NULL)) {
         JANUS_ERROR_SET(error, -EINVAL, "invalid async body read arguments");
         return -EINVAL;
+    }
+    if (async->is_h2) {
+        return janus_h2_async_stream_read_body(async->h2_stream, buffer, capacity, produced, done,
+                                               error);
     }
     *produced = 0;
     *done = false;
@@ -2523,7 +2832,13 @@ int janus_proxy_async_read_body(janus_proxy_async_t *async, void *buffer, size_t
 }
 
 const janus_http_headers_t *janus_proxy_async_trailers(const janus_proxy_async_t *async) {
-    if (async == NULL || !async->decoder_initialized) {
+    if (async == NULL) {
+        return NULL;
+    }
+    if (async->is_h2) {
+        return janus_h2_async_stream_trailers(async->h2_stream);
+    }
+    if (!async->decoder_initialized) {
         return NULL;
     }
     return janus_http_body_trailers(&async->decoder);

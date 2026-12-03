@@ -106,6 +106,7 @@ int main(void) {
         {"h2: proxy upstream", test_connection_proxy_h2},
         {"proxy: async upstream headers", test_connection_proxy_async},
         {"h2: proxy h2c upstream", test_connection_proxy_h2c},
+        {"h2: proxy h2c upstream async", test_connection_proxy_h2c_async},
 #if defined(JANUS_TLS)
         {"tls: handshake and echo", test_tls_handshake},
         {"tls: async proxy", test_tls_async_proxy},

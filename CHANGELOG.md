@@ -7,6 +7,17 @@ pre-1.0 convention that breaking changes bump the minor version.
 
 ## [Unreleased]
 
+### Added
+
+- Non-blocking, multiplexed HTTP/2 upstream client with per-worker session
+  pooling, flow control, SETTINGS/GOAWAY/RST handling and h2c prior knowledge.
+- Async upstream retries and connect-time failover gated by method idempotency
+  and whether request body bytes were sent.
+- Upstream H2 selection for TLS upstreams via ALPN `h2`; HTTP/1.1 remains the
+  fallback when the server negotiates `http/1.1`.
+- C and Python coverage for async h2c upstream requests, POST flow control,
+  multiplexing and failover.
+
 ## [v0.1.1] - 2026-12-03
 
 ### Fixed
