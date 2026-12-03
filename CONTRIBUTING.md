@@ -31,6 +31,7 @@ make analyze         # Clang static analyzer
 make fuzz-http1      # libFuzzer HTTP parser harness (POSIX)
 make fuzz-json       # libFuzzer JSON parser harness (POSIX)
 make TLS=1 test      # build/test with OpenSSL client TLS
+make integration     # Python black-box suite (requires h2)
 make help            # all targets
 ```
 
@@ -39,9 +40,9 @@ adds the LLVM sanitizer runtime directory to `PATH`; the ASan runtime is not
 vendored.
 
 CI runs Linux (Clang and GCC) and Windows (Clang) jobs. The Linux Clang and
-Windows Clang jobs enable `TLS=1`; Linux Clang runs `make check`,
-`make analyze`, `make lint`, `make release` and a short `make fuzz-smoke`.
-Linux GCC stays TLS=0. Formatting is pinned to clang-format 22.1.8 so every
+Windows Clang jobs enable `TLS=1` and run `make integration`; Linux Clang also
+runs `make check`, `make analyze`, `make lint`, `make release` and a short
+`make fuzz-smoke`. Linux GCC stays TLS=0. Formatting is pinned to clang-format 22.1.8 so every
 runner agrees with the repository style.
 
 ## Source layout
@@ -71,6 +72,11 @@ assets/                 branding
 7. `janus_http_response` writes a safely framed response.
 8. Keep-alive resets the request pool/parser and continues, or the connection
    closes.
+
+HTTP/2 uses the same router/proxy stack through `janus_h2_serve` and
+`janus_h2_dispatch`. Its connection loop is non-blocking and can have multiple
+streams in flight; asynchronous HTTP/1.1/TLS upstreams are multiplexed. The
+blocking upstream H2 path still serializes that stream.
 
 All socket I/O must go through `janus_io_read`/`janus_io_write`. Do not call
 `recv`/`send` directly outside `src/platform/`.
@@ -108,6 +114,10 @@ technical reason.
   extend the fuzz corpus.
 - TLS handshake coverage lives in `tests/test_tls.c` and only compiles with
   `TLS=1`; the certificate and key under `tests/fixtures/tls/` are synthetic.
+- Black-box integration tests live under `tests/integration/` and use Python 3
+  with the `h2` package. Run `make integration`; the suite starts the real
+  binary, uses ephemeral ports and covers HTTP/1.1 framing, proxy/retry/pool,
+  admin, h2c, HTTP/2 flow control/trailers/reset, multiplexing and TLS/ALPN.
 - Run `make check`, `make analyze` and relevant fuzz targets before opening a PR.
 
 ## Adding features
