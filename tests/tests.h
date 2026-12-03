@@ -121,6 +121,7 @@ int test_connection_proxy_h2c(void);
 
 #if defined(JANUS_TLS)
 int test_tls_handshake(void);
+int test_tls_async_proxy(void);
 #endif
 
 #endif /* JANUS_TESTS_TESTS_H */

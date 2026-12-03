@@ -8,6 +8,7 @@
 #ifndef JANUS_PLATFORM_TLS_H
 #define JANUS_PLATFORM_TLS_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 #include "janus/core/error.h"
@@ -31,6 +32,11 @@ int janus_tls_client_context_set_alpn(janus_tls_client_context_t *context,
                                       const char *const *protocols, size_t count,
                                       janus_error_t *error);
 void janus_tls_client_context_destroy(janus_tls_client_context_t *context);
+int janus_tls_client_start(janus_tls_client_context_t *context, janus_socket_t fd,
+                           const char *server_name, janus_tls_connection_t **out,
+                           janus_error_t *error);
+int janus_tls_client_handshake(janus_tls_connection_t *connection, bool *done, bool *want_write,
+                               janus_error_t *error);
 int janus_tls_client_connect(janus_tls_client_context_t *context, janus_socket_t fd,
                              const char *server_name, janus_tls_connection_t **out,
                              janus_error_t *error);
@@ -38,6 +44,8 @@ void janus_tls_connection_destroy(janus_tls_connection_t *connection);
 
 int janus_tls_connection_selected_alpn(janus_tls_connection_t *connection, const char **protocol,
                                        size_t *length);
+int janus_tls_connection_set_alpn(janus_tls_connection_t *connection, const char *const *protocols,
+                                  size_t count, janus_error_t *error);
 int janus_tls_read(janus_tls_connection_t *connection, void *buffer, size_t length,
                    size_t *bytes_read);
 int janus_tls_write(janus_tls_connection_t *connection, const void *buffer, size_t length,

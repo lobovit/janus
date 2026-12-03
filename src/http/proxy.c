@@ -1839,6 +1839,7 @@ int janus_http_proxy_request_h2(const janus_reverse_proxy_config_t *config,
 }
 typedef enum janus_proxy_async_state {
     JANUS_PROXY_ASYNC_CONNECTING = 0,
+    JANUS_PROXY_ASYNC_TLS_HANDSHAKE,
     JANUS_PROXY_ASYNC_SENDING,
     JANUS_PROXY_ASYNC_READING_HEADERS,
     JANUS_PROXY_ASYNC_HEADERS,
@@ -1862,6 +1863,9 @@ struct janus_proxy_async {
     const janus_upstream_config_t *upstream;
     janus_socket_t fd;
     janus_io_t io;
+    void *tls;
+    bool tls_handshake_done;
+    bool tls_want_write;
     janus_buffer_t outgoing;
     janus_buffer_t incoming;
     janus_buffer_t body_pending;
@@ -2165,10 +2169,16 @@ janus_proxy_async_t *janus_proxy_async_create(const janus_reverse_proxy_config_t
             continue;
         }
         any_available = true;
-        if (upstream->tls || upstream->h2c) {
+        if (upstream->h2c) {
             last_error = -ENOTSUP;
             continue;
         }
+#if !defined(JANUS_TLS)
+        if (upstream->tls) {
+            last_error = -ENOTSUP;
+            continue;
+        }
+#endif
         janus_buffer_clear(&async->outgoing);
         result = janus_proxy_build_request(request, upstream, body, body_length, trailers, peer,
                                            client_tls, &async->outgoing, error);
@@ -2196,7 +2206,7 @@ janus_proxy_async_t *janus_proxy_async_create(const janus_reverse_proxy_config_t
         (void)janus_net_set_nodelay(async->fd, true);
         janus_io_init(&async->io, async->fd);
         async->upstream = upstream;
-        async->state = result == 0 ? JANUS_PROXY_ASYNC_SENDING : JANUS_PROXY_ASYNC_CONNECTING;
+        async->state = JANUS_PROXY_ASYNC_CONNECTING;
         return async;
     }
     janus_proxy_async_destroy(async);
@@ -2212,6 +2222,14 @@ void janus_proxy_async_destroy(janus_proxy_async_t *async) {
     if (async == NULL) {
         return;
     }
+#if defined(JANUS_TLS)
+    if (async->io.tls != NULL) {
+        janus_io_tls_destroy(&async->io);
+    } else if (async->tls != NULL) {
+        janus_tls_connection_destroy((janus_tls_connection_t *)async->tls);
+        async->tls = NULL;
+    }
+#endif
     if (janus_net_is_valid(async->fd)) {
         janus_net_close(async->fd);
     }
@@ -2232,7 +2250,8 @@ bool janus_proxy_async_want_read(const janus_proxy_async_t *async) {
     if (async == NULL) {
         return false;
     }
-    if (async->state == JANUS_PROXY_ASYNC_READING_HEADERS) {
+    if (async->state == JANUS_PROXY_ASYNC_READING_HEADERS ||
+        async->state == JANUS_PROXY_ASYNC_TLS_HANDSHAKE) {
         return true;
     }
     return async->state == JANUS_PROXY_ASYNC_BODY && !async->body_done &&
@@ -2241,8 +2260,14 @@ bool janus_proxy_async_want_read(const janus_proxy_async_t *async) {
 }
 
 bool janus_proxy_async_want_write(const janus_proxy_async_t *async) {
-    return async != NULL && (async->state == JANUS_PROXY_ASYNC_CONNECTING ||
-                             async->state == JANUS_PROXY_ASYNC_SENDING);
+    if (async == NULL) {
+        return false;
+    }
+    if (async->state == JANUS_PROXY_ASYNC_TLS_HANDSHAKE) {
+        return async->tls_want_write;
+    }
+    return async->state == JANUS_PROXY_ASYNC_CONNECTING ||
+           async->state == JANUS_PROXY_ASYNC_SENDING;
 }
 
 int janus_proxy_async_step(janus_proxy_async_t *async, bool readable, bool writable,
@@ -2263,7 +2288,83 @@ int janus_proxy_async_step(janus_proxy_async_t *async, bool readable, bool writa
             async->state = JANUS_PROXY_ASYNC_ERROR;
             return result;
         }
+        if (async->upstream->tls) {
+#if defined(JANUS_TLS)
+            janus_tls_client_context_t *context =
+                janus_proxy_tls_context_get(async->upstream->tls_verify);
+            const char *server_name = async->upstream->tls_server_name != NULL
+                                          ? async->upstream->tls_server_name
+                                          : async->upstream->host;
+            static const char *const http1_alpn[] = {"http/1.1"};
+
+            if (context == NULL) {
+                async->state = JANUS_PROXY_ASYNC_ERROR;
+                JANUS_ERROR_SET(error, -EIO, "failed to initialize async TLS context");
+                return -EIO;
+            }
+            result = janus_tls_client_start(context, async->fd, server_name,
+                                            (janus_tls_connection_t **)&async->tls, error);
+            if (result == 0) {
+                result = janus_tls_connection_set_alpn((janus_tls_connection_t *)async->tls,
+                                                       http1_alpn, 1, error);
+            }
+            if (result != 0) {
+                janus_proxy_health_record(async->upstream, false);
+                async->state = JANUS_PROXY_ASYNC_ERROR;
+                return result;
+            }
+            async->tls_want_write = true;
+            async->state = JANUS_PROXY_ASYNC_TLS_HANDSHAKE;
+            return 0;
+#else
+            async->state = JANUS_PROXY_ASYNC_ERROR;
+            JANUS_ERROR_SET(error, -ENOTSUP, "upstream TLS requires a TLS-enabled build");
+            return -ENOTSUP;
+#endif
+        }
         async->state = JANUS_PROXY_ASYNC_SENDING;
+    }
+    if (async->state == JANUS_PROXY_ASYNC_TLS_HANDSHAKE) {
+#if defined(JANUS_TLS)
+        bool done = false;
+        bool want_write = false;
+        int result;
+
+        if (!readable && !writable) {
+            return 0;
+        }
+        result = janus_tls_client_handshake((janus_tls_connection_t *)async->tls, &done,
+                                            &want_write, error);
+        if (result != 0) {
+            janus_proxy_health_record(async->upstream, false);
+            async->state = JANUS_PROXY_ASYNC_ERROR;
+            return result;
+        }
+        async->tls_want_write = want_write;
+        if (!done) {
+            return 0;
+        }
+        {
+            const char *alpn = NULL;
+            size_t alpn_len = 0;
+
+            if (janus_tls_connection_selected_alpn((janus_tls_connection_t *)async->tls, &alpn,
+                                                   &alpn_len) == 0 &&
+                alpn_len == 2 && memcmp(alpn, "h2", 2) == 0) {
+                janus_proxy_health_record(async->upstream, false);
+                async->state = JANUS_PROXY_ASYNC_ERROR;
+                JANUS_ERROR_SET(error, -ENOTSUP, "async upstream requires HTTP/1.1");
+                return -ENOTSUP;
+            }
+        }
+        janus_io_set_tls(&async->io, async->tls);
+        async->tls_handshake_done = true;
+        async->state = JANUS_PROXY_ASYNC_SENDING;
+#else
+        async->state = JANUS_PROXY_ASYNC_ERROR;
+        JANUS_ERROR_SET(error, -ENOTSUP, "upstream TLS requires a TLS-enabled build");
+        return -ENOTSUP;
+#endif
     }
     if (async->state == JANUS_PROXY_ASYNC_SENDING) {
         if (!writable) {

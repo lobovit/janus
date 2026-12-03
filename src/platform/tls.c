@@ -339,11 +339,10 @@ void janus_tls_client_context_destroy(janus_tls_client_context_t *context) {
     free(context);
 }
 
-int janus_tls_client_connect(janus_tls_client_context_t *context, janus_socket_t fd,
-                             const char *server_name, janus_tls_connection_t **out,
-                             janus_error_t *error) {
+int janus_tls_client_start(janus_tls_client_context_t *context, janus_socket_t fd,
+                           const char *server_name, janus_tls_connection_t **out,
+                           janus_error_t *error) {
     janus_tls_connection_t *connection;
-    int result;
 
     if (context == NULL || context->ctx == NULL || out == NULL || !janus_net_is_valid(fd)) {
         JANUS_ERROR_SET(error, -EINVAL, "invalid TLS client connect arguments");
@@ -387,16 +386,63 @@ int janus_tls_client_connect(janus_tls_client_context_t *context, janus_socket_t
         }
     }
 
-    result = SSL_connect(connection->ssl);
-    if (result != 1) {
-        int code =
-            janus_tls_status_error(connection->ssl, result, error, "TLS client handshake failed");
+    *out = connection;
+    return 0;
+}
 
-        SSL_free(connection->ssl);
-        free(connection);
-        return code;
+int janus_tls_client_handshake(janus_tls_connection_t *connection, bool *done, bool *want_write,
+                               janus_error_t *error) {
+    int result;
+
+    if (connection == NULL || connection->ssl == NULL || done == NULL || want_write == NULL) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid TLS handshake arguments");
+        return -EINVAL;
     }
+    *done = false;
+    *want_write = false;
+    ERR_clear_error();
+    result = SSL_connect(connection->ssl);
+    if (result == 1) {
+        *done = true;
+        return 0;
+    }
+    {
+        int ssl_error = SSL_get_error(connection->ssl, result);
 
+        if (ssl_error == SSL_ERROR_WANT_READ) {
+            return 0;
+        }
+        if (ssl_error == SSL_ERROR_WANT_WRITE) {
+            *want_write = true;
+            return 0;
+        }
+    }
+    return janus_tls_status_error(connection->ssl, result, error, "TLS client handshake failed");
+}
+
+int janus_tls_client_connect(janus_tls_client_context_t *context, janus_socket_t fd,
+                             const char *server_name, janus_tls_connection_t **out,
+                             janus_error_t *error) {
+    janus_tls_connection_t *connection = NULL;
+    bool done = false;
+    int result;
+
+    result = janus_tls_client_start(context, fd, server_name, &connection, error);
+    if (result != 0) {
+        return result;
+    }
+    for (;;) {
+        bool want_write = false;
+
+        result = janus_tls_client_handshake(connection, &done, &want_write, error);
+        if (result != 0) {
+            janus_tls_connection_destroy(connection);
+            return result;
+        }
+        if (done) {
+            break;
+        }
+    }
     *out = connection;
     return 0;
 }
@@ -427,6 +473,28 @@ int janus_tls_connection_selected_alpn(janus_tls_connection_t *connection, const
     *protocol = (const char *)selected;
     *length = selected_len;
     return 0;
+}
+
+int janus_tls_connection_set_alpn(janus_tls_connection_t *connection, const char *const *protocols,
+                                  size_t count, janus_error_t *error) {
+    unsigned char *wire = NULL;
+    size_t wire_len = 0;
+    int result;
+
+    if (connection == NULL || connection->ssl == NULL) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid TLS ALPN connection");
+        return -EINVAL;
+    }
+    result = janus_tls_alpn_wire(protocols, count, &wire, &wire_len, error);
+    if (result != 0) {
+        return result;
+    }
+    if (wire != NULL && SSL_set_alpn_protos(connection->ssl, wire, (unsigned int)wire_len) != 0) {
+        janus_tls_set_ssl_error(error, -EIO, "failed to configure TLS ALPN");
+        result = -EIO;
+    }
+    free(wire);
+    return result;
 }
 
 int janus_tls_read(janus_tls_connection_t *connection, void *buffer, size_t length,
