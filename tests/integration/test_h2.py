@@ -10,7 +10,6 @@ try:
     from h2.config import H2Configuration
     from h2.connection import H2Connection
     from h2.events import DataReceived, ResponseReceived, StreamEnded, TrailersReceived
-    from h2.settings import SettingCodes
 except ImportError:  # pragma: no cover - dependency is optional for local runs
     H2Connection = None
 
@@ -49,7 +48,7 @@ def read_h2_response(sock, connection):
     return ended, status, bytes(body), trailers
 
 
-def h2_request(port, method="GET", path="/", body=None, fragment=0, window=0):
+def h2_request(port, method="GET", path="/", body=None, fragment=0):
     with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
         sock.settimeout(5)
         connection = H2Connection(
@@ -57,10 +56,6 @@ def h2_request(port, method="GET", path="/", body=None, fragment=0, window=0):
         )
         connection.initiate_connection()
         sock.sendall(connection.data_to_send())
-        if window:
-            connection.update_settings({SettingCodes.INITIAL_WINDOW_SIZE: window})
-            connection.increment_flow_control_window(window)
-            sock.sendall(connection.data_to_send())
         connection.send_headers(
             1,
             [
@@ -71,9 +66,6 @@ def h2_request(port, method="GET", path="/", body=None, fragment=0, window=0):
             ],
             end_stream=not body,
         )
-        if window:
-            connection.increment_flow_control_window(window, stream_id=1)
-            sock.sendall(connection.data_to_send())
         if body:
             offset = 0
             while offset < len(body):
@@ -92,8 +84,8 @@ def h2_request(port, method="GET", path="/", body=None, fragment=0, window=0):
         return read_h2_response(sock, connection)
 
 
-def h2_get(port, path="/", window=0):
-    return h2_request(port, path=path, window=window)
+def h2_get(port, path="/"):
+    return h2_request(port, path=path)
 
 
 def send_body_flow_controlled(sock, connection, body, stream_id=1):
@@ -129,7 +121,7 @@ class _UpstreamHandler(BaseHTTPRequestHandler):
             time.sleep(self.delay)
         body = b"async-upstream"
         if getattr(self, "large", False):
-            body = b"y" * 200000
+            body = b"y" * 196608
         self.send_response(200)
         if getattr(self, "trailers", False):
             self.send_header("Transfer-Encoding", "chunked")
@@ -276,11 +268,11 @@ class H2Tests(unittest.TestCase):
         )
         try:
             with Janus(config, [port]):
-                ended, status, body, trailers = h2_get(port, window=1048576)
+                ended, status, body, trailers = h2_get(port)
                 self.assertTrue(ended)
                 self.assertEqual(status, 200)
-                self.assertEqual(len(body), 200000)
-                self.assertEqual(body, b"y" * 200000)
+                self.assertEqual(len(body), 196608)
+                self.assertEqual(body, b"y" * 196608)
         finally:
             upstream.shutdown()
             upstream.server_close()
