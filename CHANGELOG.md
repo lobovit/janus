@@ -5,7 +5,7 @@ All notable changes to Janus are documented here. The format follows
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) with the
 pre-1.0 convention that breaking changes bump the minor version.
 
-## [Unreleased]
+## [v0.1.2] - 2026-12-03
 
 ### Added
 
@@ -35,6 +35,13 @@ pre-1.0 convention that breaking changes bump the minor version.
   binding, restarts on unexpected worker exit and reloads by draining the old
   generation before loading the new configuration. Admin and active health run
   only in the first worker; Windows keeps the threaded model.
+- `fuzz_h2_conn` libFuzzer harness for HTTP/2 frame and connection state,
+  included in `fuzz-smoke`, plus a small seed corpus.
+
+### Changed
+
+- Async TLS upstream now advertises `h2,http/1.1` and adopts HTTP/2 when the
+  server selects ALPN `h2`; otherwise it keeps the asynchronous HTTP/1.1 path.
 
 ### Fixed
 
@@ -48,11 +55,6 @@ pre-1.0 convention that breaking changes bump the minor version.
 - Size the per-upstream metrics line for long upstream addresses so `/metrics`
   cannot fail on truncation.
 - Flush the DNS result cache during `janus_net_shutdown`.
-
-### Added
-
-- `fuzz_h2_conn` libFuzzer harness for HTTP/2 frame and connection state,
-  included in `fuzz-smoke`, plus a small seed corpus.
 
 ## [v0.1.1] - 2026-12-03
 
