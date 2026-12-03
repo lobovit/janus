@@ -20,7 +20,13 @@ def read_h2_response(sock, connection):
     trailers = {}
     ended = False
     while not ended:
-        data = sock.recv(65535)
+        try:
+            data = sock.recv(65535)
+        except socket.timeout:
+            raise AssertionError(
+                f"h2 response timeout: status={status} body={len(body)} "
+                f"trailers={len(trailers)}"
+            ) from None
         if not data:
             break
         events = connection.receive_data(data)
