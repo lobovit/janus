@@ -931,10 +931,22 @@ static int janus_caddy_parse_setting_block(janus_caddy_parser_t *parser, const c
         }
     }
 }
+typedef struct janus_caddy_process_options {
+    char master[8];
+    size_t master_len;
+    char rlimit[16];
+    size_t rlimit_len;
+    char user[64];
+    size_t user_len;
+    char group[64];
+    size_t group_len;
+} janus_caddy_process_options_t;
+
 static int janus_caddy_parse_global(janus_caddy_parser_t *parser, char *admin, size_t *admin_len,
                                     char *level, size_t *level_len, char *format,
                                     size_t *format_len, int *workers, bool *admin_set,
-                                    janus_config_t *settings) {
+                                    janus_config_t *settings,
+                                    janus_caddy_process_options_t *process) {
     janus_caddy_token_t token;
 
     if (janus_caddy_expect(parser, JANUS_CADDY_TOKEN_LBRACE, &token) != 0) {
@@ -1032,6 +1044,72 @@ static int janus_caddy_parse_global(janus_caddy_parser_t *parser, char *admin, s
                     janus_caddy_consume_line_end(parser) != 0) {
                     return -1;
                 }
+            }
+        } else if (token.length == 14 && memcmp(token.text, "master_process", 14) == 0) {
+            janus_caddy_token_t value;
+            char text[16];
+            size_t text_len = 0;
+
+            if (janus_caddy_read_value(parser, &value, true) != 1 ||
+                janus_caddy_copy_token(parser, &value, text, sizeof(text), &text_len) != 0) {
+                return -1;
+            }
+            if ((text_len == 2 && memcmp(text, "on", 2) == 0) ||
+                (text_len == 4 && memcmp(text, "true", 4) == 0) ||
+                (text_len == 1 && text[0] == '1')) {
+                memcpy(process->master, "true", 5);
+                process->master_len = 4;
+            } else if ((text_len == 3 && memcmp(text, "off", 3) == 0) ||
+                       (text_len == 5 && memcmp(text, "false", 5) == 0) ||
+                       (text_len == 1 && text[0] == '0')) {
+                memcpy(process->master, "false", 6);
+                process->master_len = 5;
+            } else {
+                return janus_caddy_fail(parser, value.line, value.column,
+                                        "invalid master_process value");
+            }
+            if (janus_caddy_consume_line_end(parser) != 0) {
+                return -1;
+            }
+        } else if (token.length == 13 && memcmp(token.text, "rlimit_nofile", 13) == 0) {
+            janus_caddy_token_t value;
+            size_t index;
+
+            if (janus_caddy_read_value(parser, &value, true) != 1 || value.length == 0 ||
+                value.length >= sizeof(process->rlimit)) {
+                return -1;
+            }
+            for (index = 0; index < value.length; index++) {
+                unsigned char byte = (unsigned char)value.text[index];
+
+                if (byte < '0' || byte > '9') {
+                    return janus_caddy_fail(parser, value.line, value.column,
+                                            "invalid rlimit_nofile value");
+                }
+            }
+            memcpy(process->rlimit, value.text, value.length);
+            process->rlimit[value.length] = '\0';
+            process->rlimit_len = value.length;
+            if (janus_caddy_consume_line_end(parser) != 0) {
+                return -1;
+            }
+        } else if (token.length == 4 && memcmp(token.text, "user", 4) == 0) {
+            janus_caddy_token_t value;
+
+            if (janus_caddy_read_value(parser, &value, true) != 1 ||
+                janus_caddy_copy_token(parser, &value, process->user, sizeof(process->user),
+                                       &process->user_len) != 0 ||
+                janus_caddy_consume_line_end(parser) != 0) {
+                return -1;
+            }
+        } else if (token.length == 5 && memcmp(token.text, "group", 5) == 0) {
+            janus_caddy_token_t value;
+
+            if (janus_caddy_read_value(parser, &value, true) != 1 ||
+                janus_caddy_copy_token(parser, &value, process->group, sizeof(process->group),
+                                       &process->group_len) != 0 ||
+                janus_caddy_consume_line_end(parser) != 0) {
+                return -1;
             }
         } else if (token.length == 7 && memcmp(token.text, "workers", 7) == 0) {
             janus_caddy_token_t value;
@@ -1186,8 +1264,14 @@ int janus_caddyfile_to_json(const char *text, size_t length, const janus_json_li
     int workers = 0;
     bool admin_set = false;
     janus_config_t settings;
+    janus_caddy_process_options_t process;
     bool first_server = true;
 
+    memset(&process, 0, sizeof(process));
+    memcpy(process.master, "false", 6);
+    process.master_len = 5;
+    memcpy(process.rlimit, "0", 2);
+    process.rlimit_len = 1;
     janus_config_init(&settings, NULL);
     (void)limits;
 
@@ -1214,12 +1298,25 @@ int janus_caddyfile_to_json(const char *text, size_t length, const janus_json_li
     }
     if (token.type == JANUS_CADDY_TOKEN_LBRACE) {
         if (janus_caddy_parse_global(&parser, admin, &admin_len, level, &level_len, format,
-                                     &format_len, &workers, &admin_set, &settings) != 0) {
+                                     &format_len, &workers, &admin_set, &settings, &process) != 0) {
             return -1;
         }
     }
 
-    if (janus_caddy_appendf(&parser, "{\"workers\":%d", workers) != 0) {
+    if (janus_caddy_appendf(&parser, "{\"workers\":%d", workers) != 0 ||
+        janus_caddy_appendf(&parser, ",\"master_process\":%.*s,\"rlimit_nofile\":%.*s",
+                            (int)process.master_len, process.master, (int)process.rlimit_len,
+                            process.rlimit) != 0) {
+        return -1;
+    }
+    if (process.user_len != 0 &&
+        (janus_caddy_append(&parser, ",\"user\":", sizeof(",\"user\":") - 1u) != 0 ||
+         janus_caddy_append_string(&parser, process.user, process.user_len) != 0)) {
+        return -1;
+    }
+    if (process.group_len != 0 &&
+        (janus_caddy_append(&parser, ",\"group\":", sizeof(",\"group\":") - 1u) != 0 ||
+         janus_caddy_append_string(&parser, process.group, process.group_len) != 0)) {
         return -1;
     }
     if (admin_set && (janus_caddy_append(&parser, ",\"admin\":{\"listen\":",

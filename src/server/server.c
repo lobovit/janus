@@ -23,6 +23,12 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <winsock2.h>
+#else
+#include <grp.h>
+#include <pwd.h>
+#include <sys/resource.h>
+#include <sys/types.h>
+#include <unistd.h>
 #endif
 
 typedef struct janus_server_listener {
@@ -602,7 +608,65 @@ static int janus_server_validate_upstream_tls(const janus_config_t *config, janu
 #endif
 }
 
-int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus_error_t *error) {
+static int janus_server_apply_rlimit(uint32_t limit, janus_error_t *error) {
+#if defined(_WIN32)
+    (void)limit;
+    (void)error;
+    return 0;
+#else
+    struct rlimit value;
+
+    if (limit == 0) {
+        return 0;
+    }
+    value.rlim_cur = (rlim_t)limit;
+    value.rlim_max = (rlim_t)limit;
+    if (setrlimit(RLIMIT_NOFILE, &value) != 0) {
+        int code = errno != 0 ? -errno : -EIO;
+
+        JANUS_ERROR_SET(error, code, "failed to set RLIMIT_NOFILE: %s", strerror(errno));
+        return code;
+    }
+    return 0;
+#endif
+}
+
+static int janus_server_apply_privileges(const janus_server_run_options_t *options,
+                                         janus_error_t *error) {
+#if defined(_WIN32)
+    (void)options;
+    (void)error;
+    return 0;
+#else
+    if (options == NULL || !options->drop_privileges) {
+        return 0;
+    }
+    if (options->user != NULL && options->gid >= 0 &&
+        initgroups(options->user, (gid_t)options->gid) != 0) {
+        int code = errno != 0 ? -errno : -EIO;
+
+        JANUS_ERROR_SET(error, code, "failed to initialize supplementary groups: %s",
+                        strerror(errno));
+        return code;
+    }
+    if (options->gid >= 0 && setgid((gid_t)options->gid) != 0) {
+        int code = errno != 0 ? -errno : -EIO;
+
+        JANUS_ERROR_SET(error, code, "failed to drop group privileges: %s", strerror(errno));
+        return code;
+    }
+    if (options->uid >= 0 && setuid((uid_t)options->uid) != 0) {
+        int code = errno != 0 ? -errno : -EIO;
+
+        JANUS_ERROR_SET(error, code, "failed to drop user privileges: %s", strerror(errno));
+        return code;
+    }
+    return 0;
+#endif
+}
+
+int janus_server_run_workers(const janus_config_t *config, janus_logger_t *logger,
+                             const janus_server_run_options_t *options, janus_error_t *error) {
     size_t total_listeners = 0;
     size_t listener_index = 0;
     size_t server_index;
@@ -641,6 +705,10 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
         return -ENOMEM;
     }
 
+    result = janus_server_apply_rlimit(config->process.rlimit_nofile, error);
+    if (result != 0) {
+        return result;
+    }
     if (janus_net_init() != 0) {
         JANUS_ERROR_SET(error, -EIO, "failed to initialize networking");
         return -EIO;
@@ -733,12 +801,19 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
         }
     }
 
+    result = janus_server_apply_privileges(options, error);
+    if (result != 0) {
+        janus_server_close_listeners(listeners, listener_index);
+        janus_net_shutdown();
+        return result;
+    }
+
     janus_server_stop_requested = 0;
     janus_server_reload_requested = 0;
     janus_server_install_signals();
     janus_http_proxy_set_runtime(config);
 
-    {
+    if (options == NULL || options->enable_health) {
         janus_error_t health_error;
 
         janus_error_clear(&health_error);
@@ -795,7 +870,8 @@ int janus_server_run(const janus_config_t *config, janus_logger_t *logger, janus
         created_workers++;
     }
 
-    if (created_workers == worker_count && config->admin.enabled) {
+    if (created_workers == worker_count && config->admin.enabled &&
+        (options == NULL || options->enable_admin)) {
         char *admin_host = NULL;
         uint16_t admin_port = 0;
         janus_error_t admin_error;

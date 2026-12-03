@@ -30,6 +30,11 @@ pre-1.0 convention that breaking changes bump the minor version.
   active health probes excluded from request counters.
 - Thread-safe DNS result cache for `janus_net_connect` keyed by host:port,
   with a configurable TTL for tests and reuse of the last `getaddrinfo` list.
+- POSIX `master_process on`: a forking master supervises one process per worker,
+  uses `SO_REUSEPORT`, applies `RLIMIT_NOFILE`, drops `setgid`/`setuid` after
+  binding, restarts on unexpected worker exit and reloads by draining the old
+  generation before loading the new configuration. Admin and active health run
+  only in the first worker; Windows keeps the threaded model.
 
 ## [v0.1.1] - 2026-12-03
 

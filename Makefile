@@ -116,6 +116,7 @@ LIB_SRC := \
   src/http/connection.c \
   src/http/connection_async.c \
   src/server/server.c \
+  src/server/master.c \
   src/server/worker_conn.c \
   src/server/metrics.c
 

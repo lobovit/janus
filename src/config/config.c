@@ -11,8 +11,10 @@
 #include "janus/http/limits.h"
 #include "janus/http/uri.h"
 
-static const char *const janus_root_keys[] = {"workers", "admin",    "logging", "apps",
-                                              "limits",  "timeouts", "proxy"};
+static const char *const janus_root_keys[] = {
+    "workers", "admin",          "logging", "apps",  "limits",        "timeouts",
+    "proxy",   "master_process", "user",    "group", "rlimit_nofile",
+};
 static const char *const janus_admin_keys[] = {"listen"};
 static const char *const janus_limits_keys[] = {
     "max_request_line",   "max_uri_length",           "max_header_line",   "max_header_bytes",
@@ -1066,6 +1068,8 @@ void janus_config_init(janus_config_t *config, janus_pool_t *pool) {
     config->logging.level = JANUS_LOG_INFO;
     config->logging.json = false;
     config->workers = 0;
+    config->process.master = false;
+    config->process.rlimit_nofile = 0;
     janus_http_limits_defaults(&config->limits);
     config->timeouts.client_idle_ms = JANUS_DEFAULT_CLIENT_IDLE_MS;
     config->timeouts.upstream_connect_ms = JANUS_DEFAULT_UPSTREAM_CONNECT_MS;
@@ -1109,6 +1113,42 @@ int janus_config_from_json(janus_config_t *config, const janus_json_value_t *roo
                                      JANUS_MAX_WORKERS);
         }
         config->workers = (size_t)workers;
+    }
+
+    value = janus_json_object_get_cstr(root, "master_process");
+    if (value != NULL) {
+        bool master;
+
+        if (!janus_json_get_bool(value, &master)) {
+            return janus_config_fail(error, -EINVAL, "master_process: expected boolean");
+        }
+        config->process.master = master;
+    }
+    value = janus_json_object_get_cstr(root, "rlimit_nofile");
+    if (value != NULL) {
+        int64_t limit;
+
+        if (!janus_json_get_int(value, &limit) || limit < 0 || limit > 1000000) {
+            return janus_config_fail(error, -EINVAL,
+                                     "rlimit_nofile: expected integer in [0, 1000000]");
+        }
+        config->process.rlimit_nofile = (uint32_t)limit;
+    }
+    if (janus_config_get_string(root, "user", "user", false, &config->process.user,
+                                &config->process.user_len, error) != 0) {
+        return -1;
+    }
+    if (janus_config_get_string(root, "group", "group", false, &config->process.group,
+                                &config->process.group_len, error) != 0) {
+        return -1;
+    }
+    if (config->process.user != NULL &&
+        (config->process.user_len == 0 || config->process.user_len > 64u)) {
+        return janus_config_fail(error, -EINVAL, "user: expected 1..64 characters");
+    }
+    if (config->process.group != NULL &&
+        (config->process.group_len == 0 || config->process.group_len > 64u)) {
+        return janus_config_fail(error, -EINVAL, "group: expected 1..64 characters");
     }
 
     value = janus_json_object_get_cstr(root, "limits");

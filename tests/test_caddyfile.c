@@ -17,6 +17,10 @@ int test_caddyfile_basic(void) {
         "{\n"
         "    admin 127.0.0.1:2019\n"
         "    workers 4\n"
+        "    master_process on\n"
+        "    rlimit_nofile 4096\n"
+        "    user nobody\n"
+        "    group nogroup\n"
         "    log {\n"
         "        level debug\n"
         "        format json\n"
@@ -59,6 +63,12 @@ int test_caddyfile_basic(void) {
     JT_ASSERT_STR_EQ(config.admin.listen, "127.0.0.1:2019");
     JT_ASSERT(config.admin.enabled);
     JT_ASSERT_EQ_U64(config.workers, 4);
+    JT_ASSERT(config.process.master);
+    JT_ASSERT_EQ_U64(config.process.rlimit_nofile, 4096);
+    JT_ASSERT_EQ_U64(config.process.user_len, 6);
+    JT_ASSERT_MEM_EQ(config.process.user, "nobody", 6);
+    JT_ASSERT_EQ_U64(config.process.group_len, 7);
+    JT_ASSERT_MEM_EQ(config.process.group, "nogroup", 7);
     JT_ASSERT_EQ_I64(config.logging.level, JANUS_LOG_DEBUG);
     JT_ASSERT(config.logging.json);
     JT_ASSERT_EQ_U64(config.limits.max_body_bytes, 2048);

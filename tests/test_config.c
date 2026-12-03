@@ -17,6 +17,8 @@ static int jt_config_load(janus_config_t *config, janus_pool_t *pool, const char
 int test_config_valid(void) {
     static const char text[] = "{"
                                "\"workers\":4,"
+                               "\"master_process\":true,\"rlimit_nofile\":4096,"
+                               "\"user\":\"nobody\",\"group\":\"nogroup\","
                                "\"limits\":{\"max_request_line\":4096,\"max_header_bytes\":8192,"
                                "\"max_body_bytes\":2048,\"h2_settings_timeout_ms\":1500,"
                                "\"h2_idle_timeout_ms\":2500,"
@@ -56,6 +58,12 @@ int test_config_valid(void) {
     JT_ASSERT_EQ_I64(jt_config_load(&config, pool, text, "json", &error), 0);
     JT_ASSERT(config.has_http);
     JT_ASSERT_EQ_U64(config.workers, 4);
+    JT_ASSERT(config.process.master);
+    JT_ASSERT_EQ_U64(config.process.rlimit_nofile, 4096);
+    JT_ASSERT_EQ_U64(config.process.user_len, 6);
+    JT_ASSERT_MEM_EQ(config.process.user, "nobody", 6);
+    JT_ASSERT_EQ_U64(config.process.group_len, 7);
+    JT_ASSERT_MEM_EQ(config.process.group, "nogroup", 7);
     JT_ASSERT_EQ_I64(config.logging.level, JANUS_LOG_DEBUG);
     JT_ASSERT(config.logging.json);
     JT_ASSERT_EQ_U64(config.limits.max_request_line, 4096);

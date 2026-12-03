@@ -637,6 +637,7 @@ int janus_net_listen(const char *host, uint16_t port, int backlog, janus_socket_
         }
 
         (void)janus_net_set_reuseaddr(fd, true);
+        (void)janus_net_set_reuseport(fd, true);
         (void)janus_net_set_close_on_exec(fd, true);
 #if defined(IPV6_V6ONLY)
         if (entry->ai_family == AF_INET6) {

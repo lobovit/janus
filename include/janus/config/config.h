@@ -143,6 +143,15 @@ typedef struct janus_proxy_config {
     uint32_t max_upstream_header_bytes;
 } janus_proxy_config_t;
 
+typedef struct janus_process_config {
+    bool master;
+    uint32_t rlimit_nofile;
+    const char *user;
+    size_t user_len;
+    const char *group;
+    size_t group_len;
+} janus_process_config_t;
+
 typedef struct janus_config {
     janus_pool_t *pool;
     const janus_json_value_t *document;
@@ -152,6 +161,7 @@ typedef struct janus_config {
     janus_http_limits_t limits;
     janus_timeout_config_t timeouts;
     janus_proxy_config_t proxy;
+    janus_process_config_t process;
     size_t workers;
     bool has_http;
 } janus_config_t;
