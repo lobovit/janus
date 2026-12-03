@@ -9,7 +9,7 @@ from janus_harness import Janus, free_port
 try:
     from h2.config import H2Configuration
     from h2.connection import H2Connection
-    from h2.events import DataReceived, ResponseReceived, StreamEnded
+    from h2.events import DataReceived, ResponseReceived, StreamEnded, TrailersReceived
 except ImportError:  # pragma: no cover - dependency is optional for local runs
     H2Connection = None
 
@@ -44,6 +44,7 @@ def h2_request(port, method="GET", path="/", body=None):
 
         status = None
         body = bytearray()
+        trailers = {}
         ended = False
         while not ended:
             data = sock.recv(65535)
@@ -58,12 +59,14 @@ def h2_request(port, method="GET", path="/", body=None):
                     connection.acknowledge_received_data(
                         event.flow_controlled_length, event.stream_id
                     )
+                elif isinstance(event, TrailersReceived):
+                    trailers = dict(event.headers)
                 elif isinstance(event, StreamEnded):
                     ended = True
             pending = connection.data_to_send()
             if pending:
                 sock.sendall(pending)
-        return ended, status, bytes(body)
+        return ended, status, bytes(body), trailers
 
 
 def h2_get(port, path="/"):
@@ -78,7 +81,14 @@ class _UpstreamHandler(BaseHTTPRequestHandler):
         if self.delay:
             time.sleep(self.delay)
         body = b"async-upstream"
+        if getattr(self, "large", False):
+            body = b"y" * 200000
         self.send_response(200)
+        if getattr(self, "trailers", False):
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"5\r\nhello\r\n0\r\nX-Trailer: yes\r\n\r\n")
+            return
         if getattr(self, "chunked", False):
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
@@ -114,6 +124,14 @@ class _ChunkedUpstreamHandler(_UpstreamHandler):
     chunked = True
 
 
+class _LargeUpstreamHandler(_UpstreamHandler):
+    large = True
+
+
+class _TrailersUpstreamHandler(_UpstreamHandler):
+    trailers = True
+
+
 class _UpstreamServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -127,7 +145,7 @@ class H2Tests(unittest.TestCase):
         port = free_port()
         config = f':{port} {{\n    respond "h2c" 200\n}}\n'
         with Janus(config, [port]):
-            ended, status, body = h2_get(port)
+            ended, status, body, trailers = h2_get(port)
             self.assertTrue(ended)
             self.assertEqual(status, 200)
             self.assertEqual(body, b"h2c")
@@ -145,7 +163,7 @@ class H2Tests(unittest.TestCase):
         )
         try:
             with Janus(config, [port]):
-                ended, status, body = h2_get(port)
+                ended, status, body, trailers = h2_get(port)
                 self.assertTrue(ended)
                 self.assertEqual(status, 200)
                 self.assertEqual(body, b"async-upstream")
@@ -167,7 +185,7 @@ class H2Tests(unittest.TestCase):
         )
         try:
             with Janus(config, [port]):
-                ended, status, body = h2_get(port)
+                ended, status, body, trailers = h2_get(port)
                 self.assertTrue(ended)
                 self.assertEqual(status, 200)
                 self.assertEqual(body, b"hello")
@@ -190,10 +208,55 @@ class H2Tests(unittest.TestCase):
         payload = b"x" * 60000
         try:
             with Janus(config, [port]):
-                ended, status, body = h2_request(port, method="POST", path="/upload", body=payload)
+                ended, status, body, trailers = h2_request(port, method="POST", path="/upload", body=payload)
                 self.assertTrue(ended)
                 self.assertEqual(status, 200)
                 self.assertEqual(body, b"60000")
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
+            thread.join(timeout=5)
+    def test_h2c_reverse_proxy_large_response(self):
+        upstream = _UpstreamServer(("127.0.0.1", 0), _LargeUpstreamHandler)
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        port = free_port()
+        upstream_port = upstream.server_address[1]
+        config = (
+            f":{port} {{\n"
+            f"    reverse_proxy 127.0.0.1:{upstream_port}\n"
+            f"}}\n"
+        )
+        try:
+            with Janus(config, [port]):
+                ended, status, body, trailers = h2_get(port)
+                self.assertTrue(ended)
+                self.assertEqual(status, 200)
+                self.assertEqual(len(body), 200000)
+                self.assertEqual(body, b"y" * 200000)
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
+            thread.join(timeout=5)
+
+    def test_h2c_reverse_proxy_trailers(self):
+        upstream = _UpstreamServer(("127.0.0.1", 0), _TrailersUpstreamHandler)
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        port = free_port()
+        upstream_port = upstream.server_address[1]
+        config = (
+            f":{port} {{\n"
+            f"    reverse_proxy 127.0.0.1:{upstream_port}\n"
+            f"}}\n"
+        )
+        try:
+            with Janus(config, [port]):
+                ended, status, body, trailers = h2_get(port)
+                self.assertTrue(ended)
+                self.assertEqual(status, 200)
+                self.assertEqual(body, b"hello")
+                self.assertEqual(trailers.get("x-trailer"), "yes")
         finally:
             upstream.shutdown()
             upstream.server_close()
