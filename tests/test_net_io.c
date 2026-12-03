@@ -6,6 +6,7 @@
 #include "janus/platform/io.h"
 #include "janus/platform/net.h"
 #include "janus/platform/poll.h"
+#include "janus/platform/thread.h"
 
 int test_net_listen_connect(void) {
     janus_error_t err;
@@ -153,6 +154,70 @@ int test_net_connect_finish(void) {
 
     janus_net_close(client);
     janus_net_close(server);
+    janus_net_close(listener);
+    janus_net_shutdown();
+    return 0;
+}
+
+int test_dns_cache(void) {
+    janus_error_t err;
+    janus_socket_t listener = JANUS_INVALID_SOCKET;
+    janus_socket_t client = JANUS_INVALID_SOCKET;
+    janus_socket_t server = JANUS_INVALID_SOCKET;
+    char peer[64];
+    uint16_t port = 0;
+    uint64_t hits = 0;
+    uint64_t misses = 0;
+
+    janus_error_clear(&err);
+    JT_ASSERT_EQ_I64(janus_net_init(), 0);
+    JT_ASSERT_EQ_I64(janus_net_listen("127.0.0.1", 0, 4, &listener, &err), 0);
+    JT_ASSERT_EQ_I64(janus_net_local_port(listener, &port, &err), 0);
+
+    janus_net_dns_cache_flush();
+    janus_net_dns_cache_set_ttl_ms(60000);
+    JT_ASSERT_EQ_I64(janus_net_connect("127.0.0.1", port, false, &client, &err), 0);
+    JT_ASSERT_EQ_I64(janus_net_accept(listener, &server, peer, sizeof(peer), &err), 0);
+    janus_net_close(client);
+    janus_net_close(server);
+    client = JANUS_INVALID_SOCKET;
+    server = JANUS_INVALID_SOCKET;
+
+    JT_ASSERT_EQ_I64(janus_net_connect("127.0.0.1", port, false, &client, &err), 0);
+    JT_ASSERT_EQ_I64(janus_net_accept(listener, &server, peer, sizeof(peer), &err), 0);
+    janus_net_close(client);
+    janus_net_close(server);
+    client = JANUS_INVALID_SOCKET;
+    server = JANUS_INVALID_SOCKET;
+
+    janus_net_dns_cache_stats(&hits, &misses);
+    JT_ASSERT_EQ_U64(misses, 1);
+    JT_ASSERT_EQ_U64(hits, 1);
+
+    janus_net_dns_cache_flush();
+    janus_net_dns_cache_set_ttl_ms(1);
+    JT_ASSERT_EQ_I64(janus_net_connect("127.0.0.1", port, false, &client, &err), 0);
+    JT_ASSERT_EQ_I64(janus_net_accept(listener, &server, peer, sizeof(peer), &err), 0);
+    janus_net_close(client);
+    janus_net_close(server);
+    client = JANUS_INVALID_SOCKET;
+    server = JANUS_INVALID_SOCKET;
+    janus_thread_sleep_ms(10);
+    JT_ASSERT_EQ_I64(janus_net_connect("127.0.0.1", port, false, &client, &err), 0);
+    JT_ASSERT_EQ_I64(janus_net_accept(listener, &server, peer, sizeof(peer), &err), 0);
+    janus_net_close(client);
+    janus_net_close(server);
+
+    janus_net_dns_cache_stats(&hits, &misses);
+    JT_ASSERT_EQ_U64(misses, 2);
+    JT_ASSERT_EQ_U64(hits, 0);
+
+    janus_net_dns_cache_flush();
+    janus_net_dns_cache_stats(&hits, &misses);
+    JT_ASSERT_EQ_U64(misses, 0);
+    JT_ASSERT_EQ_U64(hits, 0);
+    janus_net_dns_cache_set_ttl_ms(60000);
+
     janus_net_close(listener);
     janus_net_shutdown();
     return 0;

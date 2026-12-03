@@ -28,6 +28,8 @@ pre-1.0 convention that breaking changes bump the minor version.
   access log.
 - Per-upstream attempt and failure counters exposed through `/metrics`, with
   active health probes excluded from request counters.
+- Thread-safe DNS result cache for `janus_net_connect` keyed by host:port,
+  with a configurable TTL for tests and reuse of the last `getaddrinfo` list.
 
 ## [v0.1.1] - 2026-12-03
 

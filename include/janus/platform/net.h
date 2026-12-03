@@ -140,4 +140,13 @@ int janus_net_shutdown_write(janus_socket_t fd);
  */
 bool janus_net_idle_connection_usable(janus_socket_t fd);
 
+/**
+ * DNS result cache. Janus keeps resolved host:port lists for a short TTL so
+ * repeated upstream connects do not call getaddrinfo every time. The first
+ * lookup still blocks in getaddrinfo.
+ */
+void janus_net_dns_cache_flush(void);
+void janus_net_dns_cache_set_ttl_ms(uint32_t ttl_ms);
+void janus_net_dns_cache_stats(uint64_t *hits, uint64_t *misses);
+
 #endif /* JANUS_PLATFORM_NET_H */

@@ -2,8 +2,13 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+#include "janus/core/deadline.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -138,6 +143,227 @@ static void janus_net_format_address(const struct sockaddr_storage *address, cha
         }
     }
 #endif
+}
+
+#define JANUS_NET_DNS_MAX_ENTRIES 64u
+#define JANUS_NET_DNS_KEY_SIZE 280u
+#define JANUS_NET_DNS_DEFAULT_TTL_MS 60000u
+
+typedef struct janus_net_dns_entry {
+    char key[JANUS_NET_DNS_KEY_SIZE];
+    struct addrinfo *result;
+    uint64_t expires_ns;
+    unsigned int refs;
+    struct janus_net_dns_entry *next;
+} janus_net_dns_entry_t;
+
+static janus_net_dns_entry_t *janus_net_dns_entries;
+static size_t janus_net_dns_count;
+static atomic_flag janus_net_dns_lock = ATOMIC_FLAG_INIT;
+static atomic_uint janus_net_dns_ttl_ms = JANUS_NET_DNS_DEFAULT_TTL_MS;
+static atomic_uint_fast64_t janus_net_dns_hits;
+static atomic_uint_fast64_t janus_net_dns_misses;
+
+static void janus_net_dns_acquire_lock(void) {
+    while (atomic_flag_test_and_set_explicit(&janus_net_dns_lock, memory_order_acquire)) {
+    }
+}
+
+static void janus_net_dns_release_lock(void) {
+    atomic_flag_clear_explicit(&janus_net_dns_lock, memory_order_release);
+}
+
+static void janus_net_dns_entry_free(janus_net_dns_entry_t *entry) {
+    if (entry == NULL) {
+        return;
+    }
+    freeaddrinfo(entry->result);
+    free(entry);
+}
+
+static void janus_net_dns_free_list(janus_net_dns_entry_t *entry) {
+    while (entry != NULL) {
+        janus_net_dns_entry_t *next = entry->next;
+
+        janus_net_dns_entry_free(entry);
+        entry = next;
+    }
+}
+
+static janus_net_dns_entry_t *janus_net_dns_unlink_expired_locked(uint64_t now) {
+    janus_net_dns_entry_t **link = &janus_net_dns_entries;
+    janus_net_dns_entry_t *expired = NULL;
+
+    while (*link != NULL) {
+        janus_net_dns_entry_t *entry = *link;
+
+        if (entry->refs == 0 && entry->expires_ns <= now) {
+            *link = entry->next;
+            entry->next = expired;
+            expired = entry;
+            janus_net_dns_count--;
+        } else {
+            link = &entry->next;
+        }
+    }
+    return expired;
+}
+
+static struct addrinfo *janus_net_dns_acquire(const char *host, const char *port_text,
+                                              const struct addrinfo *hints,
+                                              janus_net_dns_entry_t **handle_out,
+                                              int *gai_status_out) {
+    char key[JANUS_NET_DNS_KEY_SIZE];
+    janus_net_dns_entry_t *entry;
+    janus_net_dns_entry_t *expired;
+    struct addrinfo *result = NULL;
+    uint64_t now;
+    int written;
+    int gai_status;
+
+    *handle_out = NULL;
+    *gai_status_out = 0;
+    written = snprintf(key, sizeof(key), "%s:%s", host, port_text);
+    if (written < 0 || (size_t)written >= sizeof(key)) {
+        gai_status = getaddrinfo(host, port_text, hints, &result);
+        *gai_status_out = gai_status;
+        return result;
+    }
+    now = janus_monotonic_ns();
+    janus_net_dns_acquire_lock();
+    for (entry = janus_net_dns_entries; entry != NULL; entry = entry->next) {
+        if (entry->expires_ns > now && strcmp(entry->key, key) == 0) {
+            entry->refs++;
+            janus_net_dns_release_lock();
+            atomic_fetch_add_explicit(&janus_net_dns_hits, 1u, memory_order_relaxed);
+            *handle_out = entry;
+            return entry->result;
+        }
+    }
+    janus_net_dns_release_lock();
+    atomic_fetch_add_explicit(&janus_net_dns_misses, 1u, memory_order_relaxed);
+
+    gai_status = getaddrinfo(host, port_text, hints, &result);
+    if (gai_status != 0) {
+        *gai_status_out = gai_status;
+        return NULL;
+    }
+
+    now = janus_monotonic_ns();
+    janus_net_dns_acquire_lock();
+    for (entry = janus_net_dns_entries; entry != NULL; entry = entry->next) {
+        if (entry->expires_ns > now && strcmp(entry->key, key) == 0) {
+            entry->refs++;
+            janus_net_dns_release_lock();
+            freeaddrinfo(result);
+            *handle_out = entry;
+            return entry->result;
+        }
+    }
+    expired = janus_net_dns_unlink_expired_locked(now);
+    if (janus_net_dns_count >= JANUS_NET_DNS_MAX_ENTRIES) {
+        janus_net_dns_entry_t **link = &janus_net_dns_entries;
+
+        while (*link != NULL) {
+            if ((*link)->refs == 0) {
+                janus_net_dns_entry_t *victim = *link;
+
+                *link = victim->next;
+                victim->next = expired;
+                expired = victim;
+                janus_net_dns_count--;
+                break;
+            }
+            link = &(*link)->next;
+        }
+    }
+    entry = NULL;
+    if (janus_net_dns_count < JANUS_NET_DNS_MAX_ENTRIES) {
+        entry = (janus_net_dns_entry_t *)calloc(1, sizeof(*entry));
+        if (entry != NULL) {
+            memcpy(entry->key, key, (size_t)written + 1u);
+            entry->result = result;
+            entry->expires_ns =
+                now + ((uint64_t)atomic_load_explicit(&janus_net_dns_ttl_ms, memory_order_relaxed) *
+                       1000000ULL);
+            entry->refs = 1;
+            entry->next = janus_net_dns_entries;
+            janus_net_dns_entries = entry;
+            janus_net_dns_count++;
+        }
+    }
+    janus_net_dns_release_lock();
+    janus_net_dns_free_list(expired);
+    if (entry != NULL) {
+        *handle_out = entry;
+        return entry->result;
+    }
+    return result;
+}
+
+static void janus_net_dns_release(janus_net_dns_entry_t *entry) {
+    janus_net_dns_entry_t **link;
+    bool unlink_entry = false;
+
+    if (entry == NULL) {
+        return;
+    }
+    janus_net_dns_acquire_lock();
+    if (entry->refs != 0) {
+        entry->refs--;
+    }
+    if (entry->refs == 0 && entry->expires_ns <= janus_monotonic_ns()) {
+        link = &janus_net_dns_entries;
+        while (*link != NULL) {
+            if (*link == entry) {
+                *link = entry->next;
+                janus_net_dns_count--;
+                unlink_entry = true;
+                break;
+            }
+            link = &(*link)->next;
+        }
+    }
+    janus_net_dns_release_lock();
+    if (unlink_entry) {
+        janus_net_dns_entry_free(entry);
+    }
+}
+
+static void janus_net_dns_done(janus_net_dns_entry_t *entry, struct addrinfo *result) {
+    if (entry != NULL) {
+        janus_net_dns_release(entry);
+    } else {
+        freeaddrinfo(result);
+    }
+}
+
+void janus_net_dns_cache_flush(void) {
+    janus_net_dns_entry_t *expired;
+    janus_net_dns_entry_t *entry;
+
+    janus_net_dns_acquire_lock();
+    for (entry = janus_net_dns_entries; entry != NULL; entry = entry->next) {
+        entry->expires_ns = 0;
+    }
+    expired = janus_net_dns_unlink_expired_locked(janus_monotonic_ns());
+    janus_net_dns_release_lock();
+    janus_net_dns_free_list(expired);
+    atomic_store_explicit(&janus_net_dns_hits, 0u, memory_order_relaxed);
+    atomic_store_explicit(&janus_net_dns_misses, 0u, memory_order_relaxed);
+}
+
+void janus_net_dns_cache_set_ttl_ms(uint32_t ttl_ms) {
+    atomic_store_explicit(&janus_net_dns_ttl_ms, ttl_ms, memory_order_relaxed);
+}
+
+void janus_net_dns_cache_stats(uint64_t *hits, uint64_t *misses) {
+    if (hits != NULL) {
+        *hits = atomic_load_explicit(&janus_net_dns_hits, memory_order_relaxed);
+    }
+    if (misses != NULL) {
+        *misses = atomic_load_explicit(&janus_net_dns_misses, memory_order_relaxed);
+    }
 }
 
 int janus_net_init(void) {
@@ -502,8 +728,9 @@ int janus_net_connect(const char *host, uint16_t port, bool nonblocking, janus_s
     struct addrinfo hints;
     struct addrinfo *result = NULL;
     struct addrinfo *entry;
+    janus_net_dns_entry_t *dns_entry = NULL;
     char port_text[8];
-    int gai_status;
+    int gai_status = 0;
     int last_error = -EIO;
 
     if (out_socket == NULL) {
@@ -524,8 +751,8 @@ int janus_net_connect(const char *host, uint16_t port, bool nonblocking, janus_s
     hints.ai_protocol = IPPROTO_TCP;
     hints.ai_flags = AI_NUMERICSERV;
 
-    gai_status = getaddrinfo(host, port_text, &hints, &result);
-    if (gai_status != 0) {
+    result = janus_net_dns_acquire(host, port_text, &hints, &dns_entry, &gai_status);
+    if (result == NULL) {
         JANUS_ERROR_SET(err, -EINVAL, "getaddrinfo(%s:%s) failed: %s", host, port_text,
                         gai_strerror(gai_status));
         if (gai_status == EAI_AGAIN) {
@@ -565,7 +792,7 @@ int janus_net_connect(const char *host, uint16_t port, bool nonblocking, janus_s
 #endif
         if (connect_result == 0) {
             *out_socket = fd;
-            freeaddrinfo(result);
+            janus_net_dns_done(dns_entry, result);
             return 0;
         }
 
@@ -573,14 +800,14 @@ int janus_net_connect(const char *host, uint16_t port, bool nonblocking, janus_s
         if (nonblocking &&
             (last_error == -EINPROGRESS || last_error == -EAGAIN || last_error == -EALREADY)) {
             *out_socket = fd;
-            freeaddrinfo(result);
+            janus_net_dns_done(dns_entry, result);
             return -EINPROGRESS;
         }
 
         janus_net_close(fd);
     }
 
-    freeaddrinfo(result);
+    janus_net_dns_done(dns_entry, result);
 
     {
         char message[128];
