@@ -45,7 +45,10 @@ int test_config_valid(void) {
                                "\"health_uri\":\"/health\",\"health_interval_ms\":5000,"
                                "\"health_timeout_ms\":1000}]"
                                "}]"
-                               ",\"tls\":{\"cert\":\"cert.pem\",\"key\":\"key.pem\"}"
+                               ",\"tls\":{\"cert\":\"cert.pem\",\"key\":\"key.pem\","
+                               "\"client_auth\":\"require\",\"client_ca\":\"ca.pem\","
+                               "\"certificates\":[{\"cert\":\"cert2.pem\",\"key\":\"key2.pem\","
+                               "\"names\":[\"example.org\",\"*.example.net\"]}]}"
                                "}]}}}";
     janus_pool_t *pool = janus_pool_create(0);
     janus_config_t config;
@@ -92,6 +95,14 @@ int test_config_valid(void) {
     JT_ASSERT(server->tls_enabled);
     JT_ASSERT_STR_EQ(server->tls_cert, "cert.pem");
     JT_ASSERT_STR_EQ(server->tls_key, "key.pem");
+    JT_ASSERT_EQ_I64(server->tls_client_auth, JANUS_TLS_CLIENT_AUTH_REQUIRE);
+    JT_ASSERT_STR_EQ(server->tls_client_ca, "ca.pem");
+    JT_ASSERT_EQ_U64(server->tls_cert_count, 1);
+    JT_ASSERT_STR_EQ(server->tls_certs[0].cert, "cert2.pem");
+    JT_ASSERT_STR_EQ(server->tls_certs[0].key, "key2.pem");
+    JT_ASSERT_EQ_U64(server->tls_certs[0].name_count, 2);
+    JT_ASSERT_STR_EQ(server->tls_certs[0].names[0].name, "example.org");
+    JT_ASSERT_STR_EQ(server->tls_certs[0].names[1].name, "*.example.net");
 
     route = &server->routes[0];
     JT_ASSERT_EQ_U64(route->match_count, 1);
@@ -189,6 +200,15 @@ int test_config_errors(void) {
         "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1:8080\"],\"routes\":[{"
         "\"handle\":["
         "{\"handler\":\"respond\"}]}],\"tls\":{\"cert\":\"cert.pem\"}}]}}}",
+        "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1:8080\"],\"routes\":[{"
+        "\"handle\":[{\"handler\":\"respond\"}]}],\"tls\":{\"cert\":\"cert.pem\","
+        "\"key\":\"key.pem\",\"client_auth\":\"require\"}}]}}}",
+        "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1:8080\"],\"routes\":[{"
+        "\"handle\":[{\"handler\":\"respond\"}]}],\"tls\":{\"cert\":\"cert.pem\","
+        "\"key\":\"key.pem\",\"client_ca\":\"ca.pem\"}}]}}}",
+        "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1:8080\"],\"routes\":[{"
+        "\"handle\":[{\"handler\":\"respond\"}]}],\"tls\":{\"certificates\":[{"
+        "\"cert\":\"cert.pem\",\"key\":\"key.pem\"}]}}]}}}",
         "{\"logging\":{\"level\":\"bogus\"}}",
     };
     janus_pool_t *pool = janus_pool_create(0);

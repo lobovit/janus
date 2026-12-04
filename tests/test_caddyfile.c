@@ -45,6 +45,9 @@ int test_caddyfile_basic(void) {
         "\n"
         ":9090 {\n"
         "    tls cert.pem key.pem\n"
+        "    tls cert2.pem key2.pem example.org *.example.net\n"
+        "    tls_client_auth require\n"
+        "    tls_client_ca ca.pem\n"
         "    reverse_proxy 127.0.0.1:9000 https://127.0.0.1:9001 h2c://127.0.0.1:9002 {\n"
         "        lb_policy least_conn\n"
         "        lb_retries 2\n"
@@ -92,6 +95,13 @@ int test_caddyfile_basic(void) {
     JT_ASSERT(config.http.servers[1].tls_enabled);
     JT_ASSERT_STR_EQ(config.http.servers[1].tls_cert, "cert.pem");
     JT_ASSERT_STR_EQ(config.http.servers[1].tls_key, "key.pem");
+    JT_ASSERT_EQ_I64(config.http.servers[1].tls_client_auth, JANUS_TLS_CLIENT_AUTH_REQUIRE);
+    JT_ASSERT_STR_EQ(config.http.servers[1].tls_client_ca, "ca.pem");
+    JT_ASSERT_EQ_U64(config.http.servers[1].tls_cert_count, 1);
+    JT_ASSERT_STR_EQ(config.http.servers[1].tls_certs[0].cert, "cert2.pem");
+    JT_ASSERT_EQ_U64(config.http.servers[1].tls_certs[0].name_count, 2);
+    JT_ASSERT_STR_EQ(config.http.servers[1].tls_certs[0].names[0].name, "example.org");
+    JT_ASSERT_STR_EQ(config.http.servers[1].tls_certs[0].names[1].name, "*.example.net");
     JT_ASSERT_EQ_U64(config.http.servers[1].routes[0].match_count, 0);
     handler = &config.http.servers[1].routes[0].handlers[0];
     JT_ASSERT_EQ_I64(handler->type, JANUS_HANDLER_REVERSE_PROXY);
@@ -158,6 +168,9 @@ int test_caddyfile_errors(void) {
         ":8080 {\n}\n",
         "{ malformed\n",
         "example.com {\n    respond \"unterminated\n}\n",
+        ":8080 {\n    tls cert.pem key.pem\n    tls cert2.pem key2.pem\n}\n",
+        ":8080 {\n    tls_client_auth require\n    respond ok\n}\n",
+        ":8080 {\n    tls cert.pem key.pem\n    tls_client_auth bogus\n}\n",
     };
     janus_pool_t *pool = janus_pool_create(0);
     janus_config_t config;

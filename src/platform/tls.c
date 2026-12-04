@@ -17,10 +17,19 @@
 #pragma clang diagnostic pop
 #endif
 
+typedef struct janus_tls_named_cert {
+    SSL_CTX *ctx;
+    char **names;
+    size_t *name_lens;
+    size_t name_count;
+} janus_tls_named_cert_t;
+
 struct janus_tls_context {
     SSL_CTX *ctx;
     unsigned char *alpn;
     size_t alpn_len;
+    janus_tls_named_cert_t *certs;
+    size_t cert_count;
 };
 
 struct janus_tls_client_context {
@@ -134,6 +143,88 @@ static int janus_tls_alpn_select(SSL *ssl, const unsigned char **out, unsigned c
     return SSL_TLSEXT_ERR_OK;
 }
 
+static void janus_tls_apply_defaults(SSL_CTX *ctx) {
+    (void)SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+    (void)SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
+    (void)SSL_CTX_set_mode(ctx, SSL_MODE_RELEASE_BUFFERS);
+    (void)SSL_CTX_set_options(ctx, SSL_OP_NO_COMPRESSION | SSL_OP_CIPHER_SERVER_PREFERENCE);
+}
+
+static bool janus_tls_ascii_equal_ci(const char *left, const char *right, size_t length) {
+    size_t index;
+
+    for (index = 0; index < length; index++) {
+        unsigned char a = (unsigned char)left[index];
+        unsigned char b = (unsigned char)right[index];
+
+        if (a >= 'A' && a <= 'Z') {
+            a = (unsigned char)(a + ('a' - 'A'));
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = (unsigned char)(b + ('a' - 'A'));
+        }
+        if (a != b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool janus_tls_name_match(const char *pattern, size_t pattern_len, const char *name) {
+    size_t name_len = strlen(name);
+
+    if (pattern_len > 2u && pattern[0] == '*' && pattern[1] == '.') {
+        const char *suffix = pattern + 1;
+        size_t suffix_len = pattern_len - 1u;
+        size_t label_len;
+        size_t index;
+
+        if (name_len <= suffix_len ||
+            !janus_tls_ascii_equal_ci(name + name_len - suffix_len, suffix, suffix_len)) {
+            return false;
+        }
+        label_len = name_len - suffix_len;
+        for (index = 0; index < label_len; index++) {
+            if (name[index] == '.') {
+                return false;
+            }
+        }
+        return true;
+    }
+    return name_len == pattern_len && janus_tls_ascii_equal_ci(pattern, name, pattern_len);
+}
+
+static int janus_tls_servername_cb(SSL *ssl, int *alert, void *argument) {
+    janus_tls_context_t *context = (janus_tls_context_t *)argument;
+    const char *name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+    size_t cert_index;
+    size_t name_index;
+
+    (void)alert;
+    if (context == NULL || name == NULL || name[0] == '\0') {
+        return SSL_TLSEXT_ERR_OK;
+    }
+    for (cert_index = 0; cert_index < context->cert_count; cert_index++) {
+        janus_tls_named_cert_t *cert = &context->certs[cert_index];
+
+        for (name_index = 0; name_index < cert->name_count; name_index++) {
+            if (janus_tls_name_match(cert->names[name_index], cert->name_lens[name_index], name)) {
+                if (SSL_set_SSL_CTX(ssl, cert->ctx) == NULL) {
+                    return SSL_TLSEXT_ERR_ALERT_FATAL;
+                }
+                SSL_set_verify(ssl, SSL_CTX_get_verify_mode(cert->ctx), NULL);
+                return SSL_TLSEXT_ERR_OK;
+            }
+        }
+    }
+    return SSL_TLSEXT_ERR_OK;
+}
+
+static void janus_tls_set_servername_cb(janus_tls_context_t *context, SSL_CTX *ctx) {
+    SSL_CTX_set_tlsext_servername_callback(ctx, janus_tls_servername_cb);
+    SSL_CTX_set_tlsext_servername_arg(ctx, context);
+}
+
 int janus_tls_context_create(const char *cert_path, const char *key_path, janus_tls_context_t **out,
                              janus_error_t *error) {
     janus_tls_context_t *context;
@@ -158,11 +249,8 @@ int janus_tls_context_create(const char *cert_path, const char *key_path, janus_
         return -EIO;
     }
 
-    (void)SSL_CTX_set_min_proto_version(context->ctx, TLS1_2_VERSION);
-    (void)SSL_CTX_set_session_cache_mode(context->ctx, SSL_SESS_CACHE_OFF);
-    (void)SSL_CTX_set_mode(context->ctx, SSL_MODE_RELEASE_BUFFERS);
-    (void)SSL_CTX_set_options(context->ctx,
-                              SSL_OP_NO_COMPRESSION | SSL_OP_CIPHER_SERVER_PREFERENCE);
+    janus_tls_apply_defaults(context->ctx);
+    janus_tls_set_servername_cb(context, context->ctx);
 
     if (SSL_CTX_use_certificate_chain_file(context->ctx, cert_path) != 1) {
         janus_tls_set_ssl_error(error, -EINVAL, "failed to load TLS certificate");
@@ -209,13 +297,198 @@ int janus_tls_context_set_alpn(janus_tls_context_t *context, const char *const *
     } else {
         SSL_CTX_set_alpn_select_cb(context->ctx, janus_tls_alpn_select, context);
     }
+    {
+        size_t index;
+
+        for (index = 0; index < context->cert_count; index++) {
+            if (wire == NULL) {
+                SSL_CTX_set_alpn_select_cb(context->certs[index].ctx, NULL, NULL);
+            } else {
+                SSL_CTX_set_alpn_select_cb(context->certs[index].ctx, janus_tls_alpn_select,
+                                           context);
+            }
+        }
+    }
+    return 0;
+}
+
+int janus_tls_context_add_certificate(janus_tls_context_t *context, const char *cert_path,
+                                      const char *key_path, const char *const *names,
+                                      const size_t *name_lens, size_t name_count,
+                                      janus_error_t *error) {
+    SSL_CTX *ctx;
+    janus_tls_named_cert_t *certs;
+    janus_tls_named_cert_t *cert;
+    char **name_copies = NULL;
+    size_t *lengths = NULL;
+    size_t index;
+
+    if (context == NULL || context->ctx == NULL || cert_path == NULL || key_path == NULL ||
+        names == NULL || name_lens == NULL || name_count == 0 || name_count > 256u) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid TLS certificate arguments");
+        return -EINVAL;
+    }
+    ctx = SSL_CTX_new(TLS_server_method());
+    if (ctx == NULL) {
+        janus_tls_set_ssl_error(error, -EIO, "failed to create TLS certificate context");
+        return -EIO;
+    }
+    janus_tls_apply_defaults(ctx);
+    janus_tls_set_servername_cb(context, ctx);
+    if (SSL_CTX_use_certificate_chain_file(ctx, cert_path) != 1) {
+        janus_tls_set_ssl_error(error, -EINVAL, "failed to load TLS certificate");
+        SSL_CTX_free(ctx);
+        return -EINVAL;
+    }
+    if (SSL_CTX_use_PrivateKey_file(ctx, key_path, SSL_FILETYPE_PEM) != 1) {
+        janus_tls_set_ssl_error(error, -EINVAL, "failed to load TLS private key");
+        SSL_CTX_free(ctx);
+        return -EINVAL;
+    }
+    if (SSL_CTX_check_private_key(ctx) != 1) {
+        janus_tls_set_ssl_error(error, -EINVAL, "TLS certificate and key do not match");
+        SSL_CTX_free(ctx);
+        return -EINVAL;
+    }
+    if (context->alpn != NULL) {
+        SSL_CTX_set_alpn_select_cb(ctx, janus_tls_alpn_select, context);
+    }
+    name_copies = (char **)calloc(name_count, sizeof(*name_copies));
+    lengths = (size_t *)calloc(name_count, sizeof(*lengths));
+    if (name_copies == NULL || lengths == NULL) {
+        free(name_copies);
+        free(lengths);
+        SSL_CTX_free(ctx);
+        JANUS_ERROR_SET(error, -ENOMEM, "out of memory copying TLS names");
+        return -ENOMEM;
+    }
+    for (index = 0; index < name_count; index++) {
+        if (names[index] == NULL || name_lens[index] == 0 || name_lens[index] > 255u) {
+            while (index > 0) {
+                index--;
+                free(name_copies[index]);
+            }
+            free(name_copies);
+            free(lengths);
+            SSL_CTX_free(ctx);
+            JANUS_ERROR_SET(error, -EINVAL, "invalid TLS certificate name");
+            return -EINVAL;
+        }
+        name_copies[index] = (char *)malloc(name_lens[index] + 1u);
+        if (name_copies[index] == NULL) {
+            while (index > 0) {
+                index--;
+                free(name_copies[index]);
+            }
+            free(name_copies);
+            free(lengths);
+            SSL_CTX_free(ctx);
+            JANUS_ERROR_SET(error, -ENOMEM, "out of memory copying TLS names");
+            return -ENOMEM;
+        }
+        memcpy(name_copies[index], names[index], name_lens[index]);
+        name_copies[index][name_lens[index]] = '\0';
+        lengths[index] = name_lens[index];
+    }
+    certs = (janus_tls_named_cert_t *)realloc(context->certs,
+                                              (context->cert_count + 1u) * sizeof(*context->certs));
+    if (certs == NULL) {
+        for (index = 0; index < name_count; index++) {
+            free(name_copies[index]);
+        }
+        free(name_copies);
+        free(lengths);
+        SSL_CTX_free(ctx);
+        JANUS_ERROR_SET(error, -ENOMEM, "out of memory tracking TLS certificates");
+        return -ENOMEM;
+    }
+    context->certs = certs;
+    cert = &context->certs[context->cert_count];
+    cert->ctx = ctx;
+    cert->names = name_copies;
+    cert->name_lens = lengths;
+    cert->name_count = name_count;
+    context->cert_count++;
+    return 0;
+}
+
+static int janus_tls_ctx_set_client_auth(SSL_CTX *ctx, janus_tls_client_auth_t mode,
+                                         const char *ca_path, janus_error_t *error) {
+    int verify = SSL_VERIFY_NONE;
+
+    if (mode == JANUS_TLS_CLIENT_AUTH_REQUEST) {
+        verify = SSL_VERIFY_PEER;
+    } else if (mode == JANUS_TLS_CLIENT_AUTH_REQUIRE) {
+        verify = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT;
+    }
+    SSL_CTX_set_verify(ctx, verify, NULL);
+    if (mode == JANUS_TLS_CLIENT_AUTH_NONE) {
+        return 0;
+    }
+    if (ca_path != NULL) {
+        STACK_OF(X509_NAME) * ca_names;
+
+        if (SSL_CTX_load_verify_locations(ctx, ca_path, NULL) != 1) {
+            janus_tls_set_ssl_error(error, -EINVAL, "failed to load TLS client CA");
+            return -EINVAL;
+        }
+        ca_names = SSL_load_client_CA_file(ca_path);
+        if (ca_names == NULL) {
+            janus_tls_set_ssl_error(error, -EINVAL, "failed to load TLS client CA names");
+            return -EINVAL;
+        }
+        SSL_CTX_set_client_CA_list(ctx, ca_names);
+        return 0;
+    }
+    if (SSL_CTX_set_default_verify_paths(ctx) != 1) {
+        janus_tls_set_ssl_error(error, -EINVAL, "failed to load default TLS verify paths");
+        return -EINVAL;
+    }
+    return 0;
+}
+
+int janus_tls_context_set_client_auth(janus_tls_context_t *context, janus_tls_client_auth_t mode,
+                                      const char *ca_path, janus_error_t *error) {
+    size_t index;
+    int result;
+
+    if (context == NULL || context->ctx == NULL ||
+        (mode != JANUS_TLS_CLIENT_AUTH_NONE && mode != JANUS_TLS_CLIENT_AUTH_REQUEST &&
+         mode != JANUS_TLS_CLIENT_AUTH_REQUIRE)) {
+        JANUS_ERROR_SET(error, -EINVAL, "invalid TLS client authentication arguments");
+        return -EINVAL;
+    }
+    result = janus_tls_ctx_set_client_auth(context->ctx, mode, ca_path, error);
+    if (result != 0) {
+        return result;
+    }
+    for (index = 0; index < context->cert_count; index++) {
+        result = janus_tls_ctx_set_client_auth(context->certs[index].ctx, mode, ca_path, error);
+        if (result != 0) {
+            return result;
+        }
+    }
     return 0;
 }
 
 void janus_tls_context_destroy(janus_tls_context_t *context) {
+    size_t index;
+    size_t name_index;
+
     if (context == NULL) {
         return;
     }
+    for (index = 0; index < context->cert_count; index++) {
+        janus_tls_named_cert_t *cert = &context->certs[index];
+
+        for (name_index = 0; name_index < cert->name_count; name_index++) {
+            free(cert->names[name_index]);
+        }
+        free(cert->names);
+        free(cert->name_lens);
+        SSL_CTX_free(cert->ctx);
+    }
+    free(context->certs);
     SSL_CTX_free(context->ctx);
     free(context->alpn);
     free(context);

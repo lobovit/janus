@@ -768,6 +768,54 @@ int janus_server_run_workers(const janus_config_t *config, janus_logger_t *logge
                     return local_error.code != 0 ? local_error.code : -EIO;
                 }
                 {
+                    int tls_result = 0;
+                    size_t cert_index;
+
+                    for (cert_index = 0; cert_index < server->tls_cert_count && tls_result == 0;
+                         cert_index++) {
+                        const janus_tls_cert_config_t *cert = &server->tls_certs[cert_index];
+                        const char **names = NULL;
+                        size_t *name_lens = NULL;
+                        size_t name_index;
+
+                        if (cert->name_count != 0) {
+                            names = (const char **)calloc(cert->name_count, sizeof(*names));
+                            name_lens = (size_t *)calloc(cert->name_count, sizeof(*name_lens));
+                            if (names == NULL || name_lens == NULL) {
+                                free(names);
+                                free(name_lens);
+                                tls_result = -ENOMEM;
+                                JANUS_ERROR_SET(&local_error, -ENOMEM,
+                                                "out of memory configuring TLS names");
+                                break;
+                            }
+                            for (name_index = 0; name_index < cert->name_count; name_index++) {
+                                names[name_index] = cert->names[name_index].name;
+                                name_lens[name_index] = cert->names[name_index].name_len;
+                            }
+                        }
+                        tls_result = janus_tls_context_add_certificate(
+                            listeners[listener_index].tls, cert->cert, cert->key, names, name_lens,
+                            cert->name_count, &local_error);
+                        free(names);
+                        free(name_lens);
+                    }
+                    if (tls_result == 0 && (server->tls_client_auth != JANUS_TLS_CLIENT_AUTH_NONE ||
+                                            server->tls_client_ca != NULL)) {
+                        tls_result = janus_tls_context_set_client_auth(
+                            listeners[listener_index].tls, server->tls_client_auth,
+                            server->tls_client_ca, &local_error);
+                    }
+                    if (tls_result != 0) {
+                        JANUS_ERROR_SET(error, local_error.code != 0 ? local_error.code : -EIO,
+                                        "failed to configure TLS: %s", local_error.message);
+                        janus_net_close(fd);
+                        janus_server_close_listeners(listeners, listener_index);
+                        janus_net_shutdown();
+                        return local_error.code != 0 ? local_error.code : -EIO;
+                    }
+                }
+                {
                     static const char *const alpn[] = {"h2", "http/1.1"};
 
                     if (janus_tls_context_set_alpn(listeners[listener_index].tls, alpn, 2,

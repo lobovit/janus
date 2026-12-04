@@ -667,16 +667,37 @@ static int janus_caddy_parse_reverse_proxy(janus_caddy_parser_t *parser, bool *f
     return 0;
 }
 
+enum {
+    JANUS_CADDY_TLS_MAX_CERTS = 8,
+    JANUS_CADDY_TLS_MAX_NAMES = 8,
+    JANUS_CADDY_TLS_NAME_CAP = 256,
+    JANUS_CADDY_TLS_PATH_CAP = 2048,
+};
+
+typedef struct janus_caddy_tls_cert {
+    char cert[JANUS_CADDY_TLS_PATH_CAP];
+    size_t cert_len;
+    char key[JANUS_CADDY_TLS_PATH_CAP];
+    size_t key_len;
+    char names[JANUS_CADDY_TLS_MAX_NAMES][JANUS_CADDY_TLS_NAME_CAP];
+    size_t name_lens[JANUS_CADDY_TLS_MAX_NAMES];
+    size_t name_count;
+} janus_caddy_tls_cert_t;
+
 static int janus_caddy_parse_site(janus_caddy_parser_t *parser, const char *listen,
                                   size_t listen_len, const char *host, size_t host_len,
                                   const char *path, size_t path_len, bool *first_server) {
     janus_caddy_token_t token;
-    char tls_cert[4096] = "";
-    char tls_key[4096] = "";
-    size_t tls_cert_len = 0;
-    size_t tls_key_len = 0;
+    janus_caddy_tls_cert_t tls_certs[JANUS_CADDY_TLS_MAX_CERTS];
+    size_t tls_cert_count = 0;
+    char tls_client_auth[16] = "";
+    size_t tls_client_auth_len = 0;
+    char tls_client_ca[JANUS_CADDY_TLS_PATH_CAP] = "";
+    size_t tls_client_ca_len = 0;
     bool first_route = true;
     bool has_tls = false;
+
+    memset(tls_certs, 0, sizeof(tls_certs));
 
     if (janus_caddy_skip_newlines(parser) != 0) {
         return -1;
@@ -732,35 +753,150 @@ static int janus_caddy_parse_site(janus_caddy_parser_t *parser, const char *list
         } else if (token.length == 3 && memcmp(token.text, "tls", 3) == 0) {
             janus_caddy_token_t cert;
             janus_caddy_token_t key;
+            janus_caddy_tls_cert_t *entry;
 
+            if (tls_cert_count >= JANUS_CADDY_TLS_MAX_CERTS) {
+                return janus_caddy_fail(parser, token.line, token.column,
+                                        "too many tls certificates");
+            }
+            entry = &tls_certs[tls_cert_count];
             if (janus_caddy_read_value(parser, &cert, true) != 1 ||
                 janus_caddy_read_value(parser, &key, true) != 1 ||
-                janus_caddy_copy_token(parser, &cert, tls_cert, sizeof(tls_cert), &tls_cert_len) !=
-                    0 ||
-                janus_caddy_copy_token(parser, &key, tls_key, sizeof(tls_key), &tls_key_len) != 0 ||
+                janus_caddy_copy_token(parser, &cert, entry->cert, sizeof(entry->cert),
+                                       &entry->cert_len) != 0 ||
+                janus_caddy_copy_token(parser, &key, entry->key, sizeof(entry->key),
+                                       &entry->key_len) != 0) {
+                return -1;
+            }
+            for (;;) {
+                janus_caddy_token_t name;
+                int read_result = janus_caddy_read_value(parser, &name, false);
+
+                if (read_result < 0) {
+                    return -1;
+                }
+                if (read_result == 0) {
+                    break;
+                }
+                if (entry->name_count >= JANUS_CADDY_TLS_MAX_NAMES) {
+                    return janus_caddy_fail(parser, name.line, name.column, "too many tls names");
+                }
+                if (janus_caddy_copy_token(parser, &name, entry->names[entry->name_count],
+                                           JANUS_CADDY_TLS_NAME_CAP,
+                                           &entry->name_lens[entry->name_count]) != 0) {
+                    return -1;
+                }
+                entry->name_count++;
+            }
+            if (tls_cert_count > 0 && entry->name_count == 0) {
+                return janus_caddy_fail(parser, token.line, token.column,
+                                        "additional tls certificates require at least one name");
+            }
+            if (janus_caddy_consume_line_end(parser) != 0) {
+                return -1;
+            }
+            tls_cert_count++;
+            has_tls = true;
+        } else if (token.length == 15 && memcmp(token.text, "tls_client_auth", 15) == 0) {
+            janus_caddy_token_t value;
+
+            if (janus_caddy_read_value(parser, &value, true) != 1 ||
+                janus_caddy_copy_token(parser, &value, tls_client_auth, sizeof(tls_client_auth),
+                                       &tls_client_auth_len) != 0 ||
                 janus_caddy_consume_line_end(parser) != 0) {
                 return -1;
             }
-            has_tls = true;
+        } else if (token.length == 13 && memcmp(token.text, "tls_client_ca", 13) == 0) {
+            janus_caddy_token_t value;
+
+            if (janus_caddy_read_value(parser, &value, true) != 1 ||
+                janus_caddy_copy_token(parser, &value, tls_client_ca, sizeof(tls_client_ca),
+                                       &tls_client_ca_len) != 0 ||
+                janus_caddy_consume_line_end(parser) != 0) {
+                return -1;
+            }
         } else {
             return janus_caddy_fail(parser, token.line, token.column, "unknown directive '%.*s'",
                                     (int)token.length, token.text);
         }
     }
 
-    if (has_tls) {
-        if (janus_caddy_append(parser,
-                               "],\"tls\":{\"cert\":", sizeof("],\"tls\":{\"cert\":") - 1u) != 0 ||
-            janus_caddy_append_string(parser, tls_cert, tls_cert_len) != 0 ||
-            janus_caddy_append(parser, ",\"key\":", sizeof(",\"key\":") - 1u) != 0 ||
-            janus_caddy_append_string(parser, tls_key, tls_key_len) != 0 ||
-            janus_caddy_append(parser, "}}", sizeof("}}") - 1u) != 0) {
-            return -1;
+    if (!has_tls) {
+        if (tls_client_auth_len != 0 || tls_client_ca_len != 0) {
+            return janus_caddy_fail(parser, token.line, token.column,
+                                    "tls_client_* requires a tls certificate");
         }
-        return 0;
+        return janus_caddy_append(parser, "]}", sizeof("]}") - 1u);
     }
 
-    return janus_caddy_append(parser, "]}", sizeof("]}") - 1u);
+    if (janus_caddy_append(parser, "],\"tls\":{\"cert\":", sizeof("],\"tls\":{\"cert\":") - 1u) !=
+            0 ||
+        janus_caddy_append_string(parser, tls_certs[0].cert, tls_certs[0].cert_len) != 0 ||
+        janus_caddy_append(parser, ",\"key\":", sizeof(",\"key\":") - 1u) != 0 ||
+        janus_caddy_append_string(parser, tls_certs[0].key, tls_certs[0].key_len) != 0) {
+        return -1;
+    }
+    if (tls_client_auth_len != 0 &&
+        (janus_caddy_append(parser, ",\"client_auth\":", sizeof(",\"client_auth\":") - 1u) != 0 ||
+         janus_caddy_append_string(parser, tls_client_auth, tls_client_auth_len) != 0)) {
+        return -1;
+    }
+    if (tls_client_ca_len != 0 &&
+        (janus_caddy_append(parser, ",\"client_ca\":", sizeof(",\"client_ca\":") - 1u) != 0 ||
+         janus_caddy_append_string(parser, tls_client_ca, tls_client_ca_len) != 0)) {
+        return -1;
+    }
+    {
+        bool any_named = false;
+        bool first_cert = true;
+        size_t cert_index;
+
+        for (cert_index = 0; cert_index < tls_cert_count; cert_index++) {
+            if (tls_certs[cert_index].name_count != 0) {
+                any_named = true;
+                break;
+            }
+        }
+        if (any_named && janus_caddy_append(parser, ",\"certificates\":[",
+                                            sizeof(",\"certificates\":[") - 1u) != 0) {
+            return -1;
+        }
+        for (cert_index = 0; cert_index < tls_cert_count; cert_index++) {
+            janus_caddy_tls_cert_t *entry = &tls_certs[cert_index];
+            size_t name_index;
+
+            if (entry->name_count == 0) {
+                continue;
+            }
+            if (!first_cert && janus_caddy_append(parser, ",", sizeof(",") - 1u) != 0) {
+                return -1;
+            }
+            first_cert = false;
+            if (janus_caddy_append(parser, "{\"cert\":", sizeof("{\"cert\":") - 1u) != 0 ||
+                janus_caddy_append_string(parser, entry->cert, entry->cert_len) != 0 ||
+                janus_caddy_append(parser, ",\"key\":", sizeof(",\"key\":") - 1u) != 0 ||
+                janus_caddy_append_string(parser, entry->key, entry->key_len) != 0 ||
+                janus_caddy_append(parser, ",\"names\":[", sizeof(",\"names\":[") - 1u) != 0) {
+                return -1;
+            }
+            for (name_index = 0; name_index < entry->name_count; name_index++) {
+                if (name_index != 0 && janus_caddy_append(parser, ",", sizeof(",") - 1u) != 0) {
+                    return -1;
+                }
+                if (janus_caddy_append_string(parser, entry->names[name_index],
+                                              entry->name_lens[name_index]) != 0) {
+                    return -1;
+                }
+            }
+            if (janus_caddy_append(parser, "]}", sizeof("]}") - 1u) != 0) {
+                return -1;
+            }
+        }
+        if (any_named && janus_caddy_append(parser, "]", sizeof("]") - 1u) != 0) {
+            return -1;
+        }
+    }
+    return janus_caddy_append(parser, "}}", sizeof("}}") - 1u);
 }
 
 typedef enum janus_caddy_setting_type {

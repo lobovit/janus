@@ -19,6 +19,7 @@
 #include "janus/core/log.h"
 #include "janus/core/mem_pool.h"
 #include "janus/http/limits.h"
+#include "janus/platform/tls.h"
 
 #define JANUS_MAX_WORKERS 32
 #define JANUS_DEFAULT_ADMIN_LISTEN "127.0.0.1:2019"
@@ -102,6 +103,20 @@ typedef struct janus_route_config {
     size_t handler_count;
 } janus_route_config_t;
 
+typedef struct janus_tls_name {
+    const char *name;
+    size_t name_len;
+} janus_tls_name_t;
+
+typedef struct janus_tls_cert_config {
+    const char *cert;
+    size_t cert_len;
+    const char *key;
+    size_t key_len;
+    janus_tls_name_t *names;
+    size_t name_count;
+} janus_tls_cert_config_t;
+
 typedef struct janus_server_config {
     const char **listen;
     size_t listen_count;
@@ -110,6 +125,11 @@ typedef struct janus_server_config {
     bool tls_enabled;
     const char *tls_cert;
     const char *tls_key;
+    janus_tls_cert_config_t *tls_certs;
+    size_t tls_cert_count;
+    const char *tls_client_ca;
+    size_t tls_client_ca_len;
+    janus_tls_client_auth_t tls_client_auth;
 } janus_server_config_t;
 
 typedef struct janus_http_app_config {

@@ -18,10 +18,22 @@ typedef struct janus_tls_context janus_tls_context_t;
 typedef struct janus_tls_client_context janus_tls_client_context_t;
 typedef struct janus_tls_connection janus_tls_connection_t;
 
+typedef enum janus_tls_client_auth {
+    JANUS_TLS_CLIENT_AUTH_NONE = 0,
+    JANUS_TLS_CLIENT_AUTH_REQUEST,
+    JANUS_TLS_CLIENT_AUTH_REQUIRE,
+} janus_tls_client_auth_t;
+
 int janus_tls_context_create(const char *cert_path, const char *key_path, janus_tls_context_t **out,
                              janus_error_t *error);
 int janus_tls_context_set_alpn(janus_tls_context_t *context, const char *const *protocols,
                                size_t count, janus_error_t *error);
+int janus_tls_context_add_certificate(janus_tls_context_t *context, const char *cert_path,
+                                      const char *key_path, const char *const *names,
+                                      const size_t *name_lens, size_t name_count,
+                                      janus_error_t *error);
+int janus_tls_context_set_client_auth(janus_tls_context_t *context, janus_tls_client_auth_t mode,
+                                      const char *ca_path, janus_error_t *error);
 void janus_tls_context_destroy(janus_tls_context_t *context);
 
 int janus_tls_accept(janus_tls_context_t *context, janus_socket_t fd, janus_tls_connection_t **out,

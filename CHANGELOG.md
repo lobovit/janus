@@ -9,6 +9,12 @@ pre-1.0 convention that breaking changes bump the minor version.
 
 ### Added
 
+- TLS SNI with multiple certificates per listener, including wildcard names.
+- mTLS client certificate authentication with `none`, `request` and `require`
+  modes plus a client CA file.
+- TLS contexts are rebuilt on SIGHUP reload, so certificate, SNI and mTLS
+  changes apply without restarting.
+- Integration tests and fixtures for SNI selection and mTLS enforcement.
 - Fuzzing dictionaries for HTTP/1, JSON, HPACK and HTTP/2, plus a stateful
   HPACK harness that decodes two blocks per input.
 
