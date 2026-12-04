@@ -28,6 +28,7 @@ janus_h2_serve_conn_t *janus_h2_serve_conn_create(const janus_router_t *router, 
                                                   const unsigned char *prefix, size_t prefix_length,
                                                   janus_error_t *error);
 void janus_h2_serve_conn_destroy(janus_h2_serve_conn_t *conn);
+void janus_h2_serve_conn_set_strict_sni(janus_h2_serve_conn_t *conn, bool strict_sni);
 size_t janus_h2_serve_conn_poll(janus_h2_serve_conn_t *conn, janus_poll_entry_t *entries,
                                 size_t capacity);
 int janus_h2_serve_conn_step(janus_h2_serve_conn_t *conn, const janus_poll_entry_t *entries,

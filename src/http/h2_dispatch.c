@@ -11,6 +11,9 @@
 #include "janus/http/proxy.h"
 #include "janus/http/status.h"
 #include "janus/server/metrics.h"
+#if defined(JANUS_TLS)
+#include "janus/platform/tls.h"
+#endif
 
 typedef struct janus_h2_dispatch_stream {
     uint32_t stream_id;
@@ -44,7 +47,44 @@ struct janus_h2_dispatch {
     janus_h2_dispatch_stream_t *streams;
     size_t stream_count;
     size_t stream_capacity;
+    janus_io_t *io;
+    bool strict_sni;
 };
+
+#if defined(JANUS_TLS)
+static bool janus_h2_host_matches_sni(const char *host, size_t host_len, const char *sni) {
+    size_t sni_len;
+
+    if (sni == NULL || sni[0] == '\0' || host == NULL || host_len == 0) {
+        return true;
+    }
+    sni_len = strlen(sni);
+    while (host_len > 0 && host[host_len - 1u] == '.') {
+        host_len--;
+    }
+    while (sni_len > 0 && sni[sni_len - 1u] == '.') {
+        sni_len--;
+    }
+    if (host_len != sni_len) {
+        return false;
+    }
+    for (size_t index = 0; index < host_len; index++) {
+        unsigned char left = (unsigned char)host[index];
+        unsigned char right = (unsigned char)sni[index];
+
+        if (left >= 'A' && left <= 'Z') {
+            left = (unsigned char)(left - 'A' + 'a');
+        }
+        if (right >= 'A' && right <= 'Z') {
+            right = (unsigned char)(right - 'A' + 'a');
+        }
+        if (left != right) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
 
 static janus_h2_dispatch_stream_t *janus_h2_dispatch_find(janus_h2_dispatch_t *dispatch,
                                                           uint32_t stream_id) {
@@ -322,6 +362,18 @@ static int janus_h2_dispatch_finish_headers(janus_h2_dispatch_t *dispatch,
                                                output, error);
     }
     stream->headers_decoded = true;
+#if defined(JANUS_TLS)
+    if (dispatch->strict_sni && dispatch->io != NULL && dispatch->io->tls != NULL) {
+        const char *sni =
+            janus_tls_connection_servername((janus_tls_connection_t *)dispatch->io->tls);
+
+        if (!janus_h2_host_matches_sni(request.host, request.host_len, sni)) {
+            return janus_h2_dispatch_send_response(dispatch, stream, 421, "misdirected request\n",
+                                                   20, request.method == JANUS_HTTP_METHOD_HEAD,
+                                                   output, error);
+        }
+    }
+#endif
     if (dispatch->router == NULL) {
         return janus_h2_dispatch_send_response(dispatch, stream, 500, "internal server error\n", 22,
                                                request.method == JANUS_HTTP_METHOD_HEAD, output,
@@ -825,6 +877,15 @@ janus_h2_dispatch_t *janus_h2_dispatch_create(const janus_router_t *router,
         return NULL;
     }
     return dispatch;
+}
+
+void janus_h2_dispatch_set_transport(janus_h2_dispatch_t *dispatch, janus_io_t *io,
+                                     bool strict_sni) {
+    if (dispatch == NULL) {
+        return;
+    }
+    dispatch->io = io;
+    dispatch->strict_sni = strict_sni && io != NULL && io->tls != NULL;
 }
 
 void janus_h2_dispatch_destroy(janus_h2_dispatch_t *dispatch) {

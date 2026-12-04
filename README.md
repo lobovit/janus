@@ -137,6 +137,25 @@ Both adapters produce the same validated internal model.
 enables an explicit HTTP/2 cleartext upstream. JSON upstreams can use `"tls"`,
 `"tls_verify"`, `"tls_server_name"` and `"h2c"`.
 
+Listener mTLS uses `tls_client_auth` with `none`, `request`, `require`,
+`optional_no_ca`, `request_any`, `require_any`, `verify_if_given` or
+`require_and_verify`, plus `tls_client_ca`, optional `tls_client_crl` and
+`tls_verify_depth`. `request`/`require` verify against the CA; the `_any` modes
+only ask for or require a certificate without trusting it. When client
+authentication is active, Host/:authority must match the TLS SNI or Janus
+returns 421.
+
+```caddyfile
+:9443 {
+    tls certs/site.pem certs/site-key.pem
+    tls_client_auth require_and_verify
+    tls_client_ca certs/client-ca.pem
+    tls_client_crl certs/client-ca.crl
+    tls_verify_depth 4
+    respond "mutual" 200
+}
+```
+
 ### Canonical JSON
 
 ```json
@@ -221,8 +240,9 @@ the adapter is omitted, `.json` selects JSON and anything else selects Caddyfile
   handlers cannot inject framing headers.
 - Config validation: unknown fields, wrong types and empty collections are
   rejected before runtime state is built.
-- TLS: optional TLS 1.2+ termination; certificates are verified as a matching
-  pair before listeners start.
+- TLS: optional TLS 1.2+ termination; certificate/key pairs are checked before
+  listeners start. Optional mTLS verifies the client purpose/EKU, chain depth,
+  CA and CRL, and enforces Host/SNI consistency to prevent domain fronting.
 - Upstream hygiene: hop-by-hop and `Connection`-nominated headers are removed,
   and `X-Forwarded-*` values are rebuilt instead of trusted.
 
@@ -237,15 +257,16 @@ Implemented:
 - Worker-thread runtime with shared listeners and signal shutdown.
 - Streaming reverse proxy with keep-alive, pooling, health, retries, failover
   and load balancing.
-- Listener TLS and upstream TLS/SNI.
-- HTTP/2 downstream and native upstream H2.
+- Listener TLS with SNI multi-certificate and mTLS client authentication,
+  upstream TLS/SNI.
+- HTTP/2 downstream and multiplexed native upstream H2 with async retries and
+  failover.
 - Admin `/metrics` and `/healthz`.
 
 Planned next:
 
-- Async upstream HTTP/2 and async retries/failover.
 - HTTP/3/QUIC.
-- mTLS, SNI multi-certificate and certificate management.
+- Certificate management (ACME, watchers) and richer TLS policy controls.
 - xDS-style discovery, Kubernetes integration and richer observability.
 - Soak/load testing and external security review.
 

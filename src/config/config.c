@@ -29,8 +29,8 @@ static const char *const janus_logging_keys[] = {"level", "format"};
 static const char *const janus_apps_keys[] = {"http"};
 static const char *const janus_http_keys[] = {"servers"};
 static const char *const janus_server_keys[] = {"listen", "routes", "tls"};
-static const char *const janus_tls_keys[] = {"cert", "key", "client_auth", "client_ca",
-                                             "certificates"};
+static const char *const janus_tls_keys[] = {
+    "cert", "key", "client_auth", "client_ca", "client_crl", "verify_depth", "certificates"};
 static const char *const janus_tls_cert_keys[] = {"cert", "key", "names"};
 static const char *const janus_route_keys[] = {"match", "handle"};
 static const char *const janus_match_keys[] = {"host", "path", "method"};
@@ -813,11 +813,14 @@ static int janus_config_parse_server(janus_pool_t *pool, const janus_json_value_
         const char *tls_key = NULL;
         const char *client_auth = NULL;
         const char *client_ca = NULL;
+        const char *client_crl = NULL;
         size_t tls_cert_len = 0;
         size_t tls_key_len = 0;
         size_t client_auth_len = 0;
         size_t client_ca_len = 0;
+        size_t client_crl_len = 0;
         janus_tls_client_auth_t auth_mode = JANUS_TLS_CLIENT_AUTH_NONE;
+        int64_t verify_depth = 4;
         const janus_json_value_t *certificates;
         char tls_path[192];
 
@@ -858,9 +861,23 @@ static int janus_config_parse_server(janus_pool_t *pool, const janus_json_value_
                 auth_mode = JANUS_TLS_CLIENT_AUTH_REQUEST;
             } else if (client_auth_len == 7 && memcmp(client_auth, "require", 7) == 0) {
                 auth_mode = JANUS_TLS_CLIENT_AUTH_REQUIRE;
+            } else if (client_auth_len == 14 && memcmp(client_auth, "optional_no_ca", 14) == 0) {
+                auth_mode = JANUS_TLS_CLIENT_AUTH_OPTIONAL_NO_CA;
+            } else if (client_auth_len == 11 && memcmp(client_auth, "request_any", 11) == 0) {
+                auth_mode = JANUS_TLS_CLIENT_AUTH_REQUEST_ANY;
+            } else if (client_auth_len == 11 && memcmp(client_auth, "require_any", 11) == 0) {
+                auth_mode = JANUS_TLS_CLIENT_AUTH_REQUIRE_ANY;
+            } else if (client_auth_len == 15 && memcmp(client_auth, "verify_if_given", 15) == 0) {
+                auth_mode = JANUS_TLS_CLIENT_AUTH_REQUEST;
+            } else if (client_auth_len == 18 &&
+                       memcmp(client_auth, "require_and_verify", 18) == 0) {
+                auth_mode = JANUS_TLS_CLIENT_AUTH_REQUIRE;
             } else {
                 return janus_config_fail(
-                    error, -EINVAL, "%s.tls.client_auth: expected none, request or require", path);
+                    error, -EINVAL,
+                    "%s.tls.client_auth: expected none, request, require, optional_no_ca, "
+                    "request_any, require_any, verify_if_given or require_and_verify",
+                    path);
             }
         }
         (void)snprintf(tls_path, sizeof(tls_path), "%s.tls.client_ca", path);
@@ -871,13 +888,37 @@ static int janus_config_parse_server(janus_pool_t *pool, const janus_json_value_
         if (client_ca != NULL && (client_ca_len == 0 || client_ca_len > 4096)) {
             return janus_config_fail(error, -EINVAL, "%s: invalid tls client_ca path", path);
         }
-        if (auth_mode != JANUS_TLS_CLIENT_AUTH_NONE && client_ca == NULL) {
+        if ((auth_mode == JANUS_TLS_CLIENT_AUTH_REQUEST ||
+             auth_mode == JANUS_TLS_CLIENT_AUTH_REQUIRE) &&
+            client_ca == NULL) {
             return janus_config_fail(error, -EINVAL, "%s: tls client_auth requires client_ca",
                                      path);
         }
         if (auth_mode == JANUS_TLS_CLIENT_AUTH_NONE && client_ca != NULL) {
             return janus_config_fail(error, -EINVAL, "%s: tls client_ca requires client_auth",
                                      path);
+        }
+        (void)snprintf(tls_path, sizeof(tls_path), "%s.tls.client_crl", path);
+        if (janus_config_get_string(tls_value, "client_crl", tls_path, false, &client_crl,
+                                    &client_crl_len, error) != 0) {
+            return -1;
+        }
+        if (client_crl != NULL && (client_crl_len == 0 || client_crl_len > 4096)) {
+            return janus_config_fail(error, -EINVAL, "%s: invalid tls client_crl path", path);
+        }
+        if (auth_mode == JANUS_TLS_CLIENT_AUTH_NONE && client_crl != NULL) {
+            return janus_config_fail(error, -EINVAL, "%s: tls client_crl requires client_auth",
+                                     path);
+        }
+        {
+            const janus_json_value_t *depth_value =
+                janus_json_object_get_cstr(tls_value, "verify_depth");
+
+            if (depth_value != NULL && (!janus_json_get_int(depth_value, &verify_depth) ||
+                                        verify_depth < 0 || verify_depth > 100)) {
+                return janus_config_fail(error, -EINVAL,
+                                         "%s.tls.verify_depth: expected integer in [0, 100]", path);
+            }
         }
 
         certificates = janus_json_object_get_cstr(tls_value, "certificates");
@@ -985,7 +1026,10 @@ static int janus_config_parse_server(janus_pool_t *pool, const janus_json_value_
         out->tls_key = tls_key;
         out->tls_client_ca = client_ca;
         out->tls_client_ca_len = client_ca_len;
+        out->tls_client_crl = client_crl;
+        out->tls_client_crl_len = client_crl_len;
         out->tls_client_auth = auth_mode;
+        out->tls_verify_depth = (uint32_t)verify_depth;
     }
 
     routes = janus_json_object_get_cstr(value, "routes");

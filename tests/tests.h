@@ -64,6 +64,7 @@ int test_json_write(void);
 int test_config_valid(void);
 int test_config_respond_and_json(void);
 int test_config_errors(void);
+int test_config_tls_client_auth_modes(void);
 int test_config_file(void);
 
 int test_caddyfile_basic(void);

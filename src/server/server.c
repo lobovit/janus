@@ -800,11 +800,13 @@ int janus_server_run_workers(const janus_config_t *config, janus_logger_t *logge
                         free(names);
                         free(name_lens);
                     }
-                    if (tls_result == 0 && (server->tls_client_auth != JANUS_TLS_CLIENT_AUTH_NONE ||
-                                            server->tls_client_ca != NULL)) {
+                    if (tls_result == 0 &&
+                        (server->tls_client_auth != JANUS_TLS_CLIENT_AUTH_NONE ||
+                         server->tls_client_ca != NULL || server->tls_client_crl != NULL)) {
                         tls_result = janus_tls_context_set_client_auth(
                             listeners[listener_index].tls, server->tls_client_auth,
-                            server->tls_client_ca, &local_error);
+                            server->tls_client_ca, server->tls_client_crl, server->tls_verify_depth,
+                            &local_error);
                     }
                     if (tls_result != 0) {
                         JANUS_ERROR_SET(error, local_error.code != 0 ? local_error.code : -EIO,

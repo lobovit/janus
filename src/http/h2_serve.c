@@ -160,6 +160,7 @@ janus_h2_serve_conn_t *janus_h2_serve_conn_create(const janus_router_t *router, 
         free(conn);
         return NULL;
     }
+    janus_h2_dispatch_set_transport(conn->dispatch, io, false);
     janus_h2_connection_set_stream_handler(&conn->connection, janus_h2_dispatch_frame,
                                            conn->dispatch);
     janus_h2_connection_set_reset_handler(&conn->connection, janus_h2_dispatch_reset,
@@ -184,6 +185,13 @@ janus_h2_serve_conn_t *janus_h2_serve_conn_create(const janus_router_t *router, 
         }
     }
     return conn;
+}
+
+void janus_h2_serve_conn_set_strict_sni(janus_h2_serve_conn_t *conn, bool strict_sni) {
+    if (conn == NULL) {
+        return;
+    }
+    janus_h2_dispatch_set_transport(conn->dispatch, conn->io, strict_sni);
 }
 
 void janus_h2_serve_conn_destroy(janus_h2_serve_conn_t *conn) {

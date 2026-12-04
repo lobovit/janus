@@ -8,12 +8,14 @@
 #ifndef JANUS_HTTP_H2_DISPATCH_H
 #define JANUS_HTTP_H2_DISPATCH_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "janus/core/error.h"
 #include "janus/http/h2_conn.h"
 #include "janus/http/limits.h"
 #include "janus/http/router.h"
+#include "janus/platform/io.h"
 #include "janus/platform/net.h"
 
 typedef struct janus_h2_dispatch janus_h2_dispatch_t;
@@ -24,6 +26,8 @@ janus_h2_dispatch_t *janus_h2_dispatch_create(const janus_router_t *router,
                                               uint32_t max_header_list, uint32_t max_frame_size,
                                               janus_error_t *error);
 void janus_h2_dispatch_destroy(janus_h2_dispatch_t *dispatch);
+void janus_h2_dispatch_set_transport(janus_h2_dispatch_t *dispatch, janus_io_t *io,
+                                     bool strict_sni);
 int janus_h2_dispatch_frame(void *user, const janus_h2_frame_header_t *header,
                             const unsigned char *payload, janus_buffer_t *output,
                             janus_error_t *error);

@@ -1,6 +1,7 @@
 #include "janus/http/connection_async.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -13,6 +14,9 @@
 #include "janus/http/status.h"
 #include "janus/platform/net.h"
 #include "janus/server/metrics.h"
+#if defined(JANUS_TLS)
+#include "janus/platform/tls.h"
+#endif
 
 #define JANUS_H1_ASYNC_READ_CHUNK 16384u
 #define JANUS_H1_ASYNC_INPUT_HIGH (256u * 1024u)
@@ -217,10 +221,57 @@ static int janus_h1_async_route(janus_http_conn_async_t *conn, janus_error_t *er
     }
 }
 
+#if defined(JANUS_TLS)
+static bool janus_h1_async_host_matches_sni(const char *host, size_t host_len, const char *sni) {
+    size_t sni_len;
+
+    if (sni == NULL || sni[0] == '\0' || host == NULL || host_len == 0) {
+        return true;
+    }
+    sni_len = strlen(sni);
+    while (host_len > 0 && host[host_len - 1u] == '.') {
+        host_len--;
+    }
+    while (sni_len > 0 && sni[sni_len - 1u] == '.') {
+        sni_len--;
+    }
+    if (host_len != sni_len) {
+        return false;
+    }
+    for (size_t index = 0; index < host_len; index++) {
+        unsigned char left = (unsigned char)host[index];
+        unsigned char right = (unsigned char)sni[index];
+
+        if (left >= 'A' && left <= 'Z') {
+            left = (unsigned char)(left - 'A' + 'a');
+        }
+        if (right >= 'A' && right <= 'Z') {
+            right = (unsigned char)(right - 'A' + 'a');
+        }
+        if (left != right) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 static int janus_h1_async_start_request(janus_http_conn_async_t *conn, janus_error_t *error) {
     conn->request = janus_http_parser_request(&conn->parser);
     janus_http_request_assign_id((janus_http_request_t *)conn->request);
     conn->request_start_ns = janus_monotonic_ns();
+#if defined(JANUS_TLS)
+    if (conn->server != NULL && conn->server->tls_client_auth != JANUS_TLS_CLIENT_AUTH_NONE &&
+        conn->io != NULL && conn->io->tls != NULL) {
+        const char *sni = janus_tls_connection_servername((janus_tls_connection_t *)conn->io->tls);
+
+        if (!janus_h1_async_host_matches_sni(conn->request->host, conn->request->host_len, sni)) {
+            conn->keep_alive = false;
+            return janus_h1_async_begin_error(conn, 421, false,
+                                              conn->request->method == JANUS_HTTP_METHOD_HEAD);
+        }
+    }
+#endif
     conn->keep_alive = conn->request->keep_alive;
     conn->request_active = true;
     if (conn->request->expect_continue && conn->request->body_mode != JANUS_HTTP_BODY_NONE) {
@@ -547,19 +598,34 @@ int janus_http_conn_async_step(janus_http_conn_async_t *conn, const janus_poll_e
                     conn->request_start_ns != 0
                         ? (janus_monotonic_ns() - conn->request_start_ns) / 1000000ULL
                         : 0;
+                char client_subject[256] = "-";
+                char client_issuer[256] = "-";
+                char client_fingerprint[128] = "-";
+                int client_verify = -1;
 
-                JANUS_LOG_INFO(conn->logger, "http", "%s \"%.*s %.*s\" %d %llums id=%.*s",
-                               conn->peer != NULL ? conn->peer : "-",
-                               (int)(conn->request != NULL ? conn->request->method_len : 0),
-                               conn->request != NULL && conn->request->method_name != NULL
-                                   ? conn->request->method_name
-                                   : "",
-                               (int)(conn->request != NULL ? conn->request->target_len : 0),
-                               conn->request != NULL && conn->request->target != NULL
-                                   ? conn->request->target
-                                   : "",
-                               conn->response_status, (unsigned long long)duration_ms,
-                               (int)request_id_len, request_id);
+                (void)client_issuer;
+#if defined(JANUS_TLS)
+                if (conn->io != NULL && conn->io->tls != NULL) {
+                    (void)janus_tls_connection_client_certificate(
+                        (janus_tls_connection_t *)conn->io->tls, client_subject,
+                        sizeof(client_subject), client_issuer, sizeof(client_issuer),
+                        client_fingerprint, sizeof(client_fingerprint), &client_verify);
+                }
+#endif
+                JANUS_LOG_INFO(
+                    conn->logger, "http",
+                    "%s \"%.*s %.*s\" %d %llums id=%.*s client_verify=%d "
+                    "subject=%s fingerprint=%s",
+                    conn->peer != NULL ? conn->peer : "-",
+                    (int)(conn->request != NULL ? conn->request->method_len : 0),
+                    conn->request != NULL && conn->request->method_name != NULL
+                        ? conn->request->method_name
+                        : "",
+                    (int)(conn->request != NULL ? conn->request->target_len : 0),
+                    conn->request != NULL && conn->request->target != NULL ? conn->request->target
+                                                                           : "",
+                    conn->response_status, (unsigned long long)duration_ms, (int)request_id_len,
+                    request_id, client_verify, client_subject, client_fingerprint);
             }
             janus_metrics_record_request(conn->response_status);
             conn->metrics_recorded = true;

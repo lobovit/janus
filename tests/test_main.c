@@ -55,6 +55,7 @@ int main(void) {
         {"config: valid", test_config_valid},
         {"config: respond and json", test_config_respond_and_json},
         {"config: errors", test_config_errors},
+        {"config: tls client auth modes", test_config_tls_client_auth_modes},
         {"config: file", test_config_file},
         {"caddyfile: basic", test_caddyfile_basic},
         {"caddyfile: path and defaults", test_caddyfile_path_and_defaults},

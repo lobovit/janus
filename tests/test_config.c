@@ -46,7 +46,8 @@ int test_config_valid(void) {
                                "\"health_timeout_ms\":1000}]"
                                "}]"
                                ",\"tls\":{\"cert\":\"cert.pem\",\"key\":\"key.pem\","
-                               "\"client_auth\":\"require\",\"client_ca\":\"ca.pem\","
+                               "\"client_auth\":\"require_and_verify\",\"client_ca\":\"ca.pem\","
+                               "\"client_crl\":\"crl.pem\",\"verify_depth\":6,"
                                "\"certificates\":[{\"cert\":\"cert2.pem\",\"key\":\"key2.pem\","
                                "\"names\":[\"example.org\",\"*.example.net\"]}]}"
                                "}]}}}";
@@ -97,6 +98,8 @@ int test_config_valid(void) {
     JT_ASSERT_STR_EQ(server->tls_key, "key.pem");
     JT_ASSERT_EQ_I64(server->tls_client_auth, JANUS_TLS_CLIENT_AUTH_REQUIRE);
     JT_ASSERT_STR_EQ(server->tls_client_ca, "ca.pem");
+    JT_ASSERT_STR_EQ(server->tls_client_crl, "crl.pem");
+    JT_ASSERT_EQ_U64(server->tls_verify_depth, 6);
     JT_ASSERT_EQ_U64(server->tls_cert_count, 1);
     JT_ASSERT_STR_EQ(server->tls_certs[0].cert, "cert2.pem");
     JT_ASSERT_STR_EQ(server->tls_certs[0].key, "key2.pem");
@@ -207,6 +210,13 @@ int test_config_errors(void) {
         "\"handle\":[{\"handler\":\"respond\"}]}],\"tls\":{\"cert\":\"cert.pem\","
         "\"key\":\"key.pem\",\"client_ca\":\"ca.pem\"}}]}}}",
         "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1:8080\"],\"routes\":[{"
+        "\"handle\":[{\"handler\":\"respond\"}]}],\"tls\":{\"cert\":\"cert.pem\","
+        "\"key\":\"key.pem\",\"client_auth\":\"require\",\"client_ca\":\"ca.pem\","
+        "\"verify_depth\":101}}]}}}",
+        "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1:8080\"],\"routes\":[{"
+        "\"handle\":[{\"handler\":\"respond\"}]}],\"tls\":{\"cert\":\"cert.pem\","
+        "\"key\":\"key.pem\",\"client_crl\":\"crl.pem\"}}]}}}",
+        "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\"127.0.0.1:8080\"],\"routes\":[{"
         "\"handle\":[{\"handler\":\"respond\"}]}],\"tls\":{\"certificates\":[{"
         "\"cert\":\"cert.pem\",\"key\":\"key.pem\"}]}}]}}}",
         "{\"logging\":{\"level\":\"bogus\"}}",
@@ -223,6 +233,41 @@ int test_config_errors(void) {
         janus_pool_reset(pool);
     }
 
+    janus_pool_destroy(pool);
+    return 0;
+}
+
+int test_config_tls_client_auth_modes(void) {
+    static const char *const modes[] = {"optional_no_ca", "request_any", "require_any",
+                                        "verify_if_given", "require_and_verify"};
+    char text[512];
+    janus_pool_t *pool = janus_pool_create(0);
+    janus_config_t config;
+    janus_error_t error;
+    size_t index;
+
+    JT_ASSERT_NOT_NULL(pool);
+    for (index = 0; index < sizeof(modes) / sizeof(modes[0]); index++) {
+        int length = snprintf(
+            text, sizeof(text),
+            "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\":8080\"],\"routes\":[{\"handle\":[{"
+            "\"handler\":\"respond\"}]}],\"tls\":{\"cert\":\"cert.pem\",\"key\":\"key.pem\","
+            "\"client_auth\":\"%s\",\"client_ca\":\"ca.pem\",\"verify_depth\":6}}]}}}",
+            modes[index]);
+
+        JT_ASSERT(length > 0 && (size_t)length < sizeof(text));
+        JT_ASSERT_EQ_I64(jt_config_load(&config, pool, text, "json", &error), 0);
+        JT_ASSERT(config.http.servers[0].tls_client_auth != JANUS_TLS_CLIENT_AUTH_NONE);
+        JT_ASSERT_EQ_U64(config.http.servers[0].tls_verify_depth, 6);
+        janus_pool_reset(pool);
+    }
+    JT_ASSERT_EQ_I64(
+        jt_config_load(&config, pool,
+                       "{\"apps\":{\"http\":{\"servers\":[{\"listen\":[\":8080\"],\"routes\":[{"
+                       "\"handle\":[{\"handler\":\"respond\"}]}],\"tls\":{\"cert\":\"cert.pem\","
+                       "\"key\":\"key.pem\",\"client_auth\":\"optional_no_ca\"}}]}}}",
+                       "json", &error),
+        0);
     janus_pool_destroy(pool);
     return 0;
 }

@@ -129,7 +129,10 @@ typedef struct janus_server_config {
     size_t tls_cert_count;
     const char *tls_client_ca;
     size_t tls_client_ca_len;
+    const char *tls_client_crl;
+    size_t tls_client_crl_len;
     janus_tls_client_auth_t tls_client_auth;
+    uint32_t tls_verify_depth;
 } janus_server_config_t;
 
 typedef struct janus_http_app_config {

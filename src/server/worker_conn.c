@@ -153,6 +153,9 @@ static int janus_worker_conn_start_http(janus_worker_conn_t *conn, bool h2c, jan
         if (conn->http2 == NULL) {
             return -EIO;
         }
+        janus_h2_serve_conn_set_strict_sni(conn->http2, conn->options.server != NULL &&
+                                                            conn->options.server->tls_client_auth !=
+                                                                JANUS_TLS_CLIENT_AUTH_NONE);
         conn->state = JANUS_WORKER_CONN_HTTP2;
         return 0;
     }

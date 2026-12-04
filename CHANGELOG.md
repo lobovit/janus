@@ -10,11 +10,17 @@ pre-1.0 convention that breaking changes bump the minor version.
 ### Added
 
 - TLS SNI with multiple certificates per listener, including wildcard names.
-- mTLS client certificate authentication with `none`, `request` and `require`
-  modes plus a client CA file.
+- mTLS client certificate authentication with `none`, `request`, `require`,
+  `optional_no_ca`, `request_any`, `require_any`, `verify_if_given` and
+  `require_and_verify` modes, client CA and CRL files and a verification depth.
+- Client certificate verification enforces the TLS client purpose/EKU, and
+  HTTP/1.1 access logs include the verified identity and SHA-256 fingerprint.
+- HTTP/1.1 and HTTP/2 requests over mTLS listeners are rejected with 421 when
+  the Host/:authority does not match the TLS SNI name.
 - TLS contexts are rebuilt on SIGHUP reload, so certificate, SNI and mTLS
   changes apply without restarting.
-- Integration tests and fixtures for SNI selection and mTLS enforcement.
+- Integration tests and fixtures for SNI selection, mTLS enforcement, optional
+  client certificates, Host/SNI mismatch checks and HTTP/2 mTLS.
 - Fuzzing dictionaries for HTTP/1, JSON, HPACK and HTTP/2, plus a stateful
   HPACK harness that decodes two blocks per input.
 

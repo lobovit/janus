@@ -22,6 +22,9 @@ typedef enum janus_tls_client_auth {
     JANUS_TLS_CLIENT_AUTH_NONE = 0,
     JANUS_TLS_CLIENT_AUTH_REQUEST,
     JANUS_TLS_CLIENT_AUTH_REQUIRE,
+    JANUS_TLS_CLIENT_AUTH_OPTIONAL_NO_CA,
+    JANUS_TLS_CLIENT_AUTH_REQUEST_ANY,
+    JANUS_TLS_CLIENT_AUTH_REQUIRE_ANY,
 } janus_tls_client_auth_t;
 
 int janus_tls_context_create(const char *cert_path, const char *key_path, janus_tls_context_t **out,
@@ -33,7 +36,8 @@ int janus_tls_context_add_certificate(janus_tls_context_t *context, const char *
                                       const size_t *name_lens, size_t name_count,
                                       janus_error_t *error);
 int janus_tls_context_set_client_auth(janus_tls_context_t *context, janus_tls_client_auth_t mode,
-                                      const char *ca_path, janus_error_t *error);
+                                      const char *ca_path, const char *crl_path,
+                                      unsigned int verify_depth, janus_error_t *error);
 void janus_tls_context_destroy(janus_tls_context_t *context);
 
 int janus_tls_accept(janus_tls_context_t *context, janus_socket_t fd, janus_tls_connection_t **out,
@@ -60,6 +64,11 @@ void janus_tls_connection_destroy(janus_tls_connection_t *connection);
 
 int janus_tls_connection_selected_alpn(janus_tls_connection_t *connection, const char **protocol,
                                        size_t *length);
+const char *janus_tls_connection_servername(janus_tls_connection_t *connection);
+int janus_tls_connection_client_certificate(janus_tls_connection_t *connection, char *subject,
+                                            size_t subject_cap, char *issuer, size_t issuer_cap,
+                                            char *fingerprint, size_t fingerprint_cap,
+                                            int *verify_result);
 int janus_tls_connection_set_alpn(janus_tls_connection_t *connection, const char *const *protocols,
                                   size_t count, janus_error_t *error);
 int janus_tls_read(janus_tls_connection_t *connection, void *buffer, size_t length,

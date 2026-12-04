@@ -46,8 +46,10 @@ int test_caddyfile_basic(void) {
         ":9090 {\n"
         "    tls cert.pem key.pem\n"
         "    tls cert2.pem key2.pem example.org *.example.net\n"
-        "    tls_client_auth require\n"
+        "    tls_client_auth require_and_verify\n"
         "    tls_client_ca ca.pem\n"
+        "    tls_client_crl crl.pem\n"
+        "    tls_verify_depth 6\n"
         "    reverse_proxy 127.0.0.1:9000 https://127.0.0.1:9001 h2c://127.0.0.1:9002 {\n"
         "        lb_policy least_conn\n"
         "        lb_retries 2\n"
@@ -97,6 +99,8 @@ int test_caddyfile_basic(void) {
     JT_ASSERT_STR_EQ(config.http.servers[1].tls_key, "key.pem");
     JT_ASSERT_EQ_I64(config.http.servers[1].tls_client_auth, JANUS_TLS_CLIENT_AUTH_REQUIRE);
     JT_ASSERT_STR_EQ(config.http.servers[1].tls_client_ca, "ca.pem");
+    JT_ASSERT_STR_EQ(config.http.servers[1].tls_client_crl, "crl.pem");
+    JT_ASSERT_EQ_U64(config.http.servers[1].tls_verify_depth, 6);
     JT_ASSERT_EQ_U64(config.http.servers[1].tls_cert_count, 1);
     JT_ASSERT_STR_EQ(config.http.servers[1].tls_certs[0].cert, "cert2.pem");
     JT_ASSERT_EQ_U64(config.http.servers[1].tls_certs[0].name_count, 2);

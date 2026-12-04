@@ -690,10 +690,14 @@ static int janus_caddy_parse_site(janus_caddy_parser_t *parser, const char *list
     janus_caddy_token_t token;
     janus_caddy_tls_cert_t tls_certs[JANUS_CADDY_TLS_MAX_CERTS];
     size_t tls_cert_count = 0;
-    char tls_client_auth[16] = "";
+    char tls_client_auth[32] = "";
     size_t tls_client_auth_len = 0;
     char tls_client_ca[JANUS_CADDY_TLS_PATH_CAP] = "";
     size_t tls_client_ca_len = 0;
+    char tls_client_crl[JANUS_CADDY_TLS_PATH_CAP] = "";
+    size_t tls_client_crl_len = 0;
+    char tls_verify_depth[16] = "";
+    size_t tls_verify_depth_len = 0;
     bool first_route = true;
     bool has_tls = false;
 
@@ -815,6 +819,24 @@ static int janus_caddy_parse_site(janus_caddy_parser_t *parser, const char *list
                 janus_caddy_consume_line_end(parser) != 0) {
                 return -1;
             }
+        } else if (token.length == 14 && memcmp(token.text, "tls_client_crl", 14) == 0) {
+            janus_caddy_token_t value;
+
+            if (janus_caddy_read_value(parser, &value, true) != 1 ||
+                janus_caddy_copy_token(parser, &value, tls_client_crl, sizeof(tls_client_crl),
+                                       &tls_client_crl_len) != 0 ||
+                janus_caddy_consume_line_end(parser) != 0) {
+                return -1;
+            }
+        } else if (token.length == 16 && memcmp(token.text, "tls_verify_depth", 16) == 0) {
+            janus_caddy_token_t value;
+
+            if (janus_caddy_read_value(parser, &value, true) != 1 ||
+                janus_caddy_copy_token(parser, &value, tls_verify_depth, sizeof(tls_verify_depth),
+                                       &tls_verify_depth_len) != 0 ||
+                janus_caddy_consume_line_end(parser) != 0) {
+                return -1;
+            }
         } else {
             return janus_caddy_fail(parser, token.line, token.column, "unknown directive '%.*s'",
                                     (int)token.length, token.text);
@@ -822,7 +844,8 @@ static int janus_caddy_parse_site(janus_caddy_parser_t *parser, const char *list
     }
 
     if (!has_tls) {
-        if (tls_client_auth_len != 0 || tls_client_ca_len != 0) {
+        if (tls_client_auth_len != 0 || tls_client_ca_len != 0 || tls_client_crl_len != 0 ||
+            tls_verify_depth_len != 0) {
             return janus_caddy_fail(parser, token.line, token.column,
                                     "tls_client_* requires a tls certificate");
         }
@@ -844,6 +867,16 @@ static int janus_caddy_parse_site(janus_caddy_parser_t *parser, const char *list
     if (tls_client_ca_len != 0 &&
         (janus_caddy_append(parser, ",\"client_ca\":", sizeof(",\"client_ca\":") - 1u) != 0 ||
          janus_caddy_append_string(parser, tls_client_ca, tls_client_ca_len) != 0)) {
+        return -1;
+    }
+    if (tls_client_crl_len != 0 &&
+        (janus_caddy_append(parser, ",\"client_crl\":", sizeof(",\"client_crl\":") - 1u) != 0 ||
+         janus_caddy_append_string(parser, tls_client_crl, tls_client_crl_len) != 0)) {
+        return -1;
+    }
+    if (tls_verify_depth_len != 0 &&
+        (janus_caddy_append(parser, ",\"verify_depth\":", sizeof(",\"verify_depth\":") - 1u) != 0 ||
+         janus_caddy_append(parser, tls_verify_depth, tls_verify_depth_len) != 0)) {
         return -1;
     }
     {
