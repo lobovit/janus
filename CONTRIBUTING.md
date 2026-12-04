@@ -117,7 +117,8 @@ technical reason.
 - Black-box integration tests live under `tests/integration/` and use Python 3
   with the `h2` package. Run `make integration`; the suite starts the real
   binary, uses ephemeral ports and covers HTTP/1.1 framing, proxy/retry/pool,
-  admin, h2c, HTTP/2 flow control/trailers/reset, multiplexing and TLS/ALPN.
+  admin, h2c, HTTP/2 flow control/trailers/reset, multiplexing, TLS/ALPN, SNI,
+  mTLS modes/EKU and Host/SNI 421 enforcement.
 - Run `make check`, `make analyze` and relevant fuzz targets before opening a PR.
 
 ## Adding features

@@ -42,6 +42,7 @@ upstreams. Tagged binaries are published on the releases page.
 | Load balancing | Round-robin, weighted, random and client-IP hash selection, with upstream failover. |
 | Upstream pooling | Reuses idle upstream connections and discards stale sockets before a request. |
 | Upstream TLS | HTTPS backends with SNI, hostname verification and pooled TLS sessions. |
+| Listener TLS | SNI multi-certificate, mTLS modes with CA/CRL and verify depth, Host/SNI 421 enforcement. |
 | Health checks | Passive failure ejection plus optional active HTTP probes, with idempotent retries. |
 | Metrics | Prometheus-style counters on the admin listener (`/metrics`) plus `/healthz`. |
 | Two config styles | Caddyfile-like syntax or canonical JSON with fail-closed validation. |
@@ -205,14 +206,15 @@ Implemented:
 - Request/response flow control, trailers and interim 1xx handling.
 - Early `Content-Length` vs DATA overrun rejection.
 - Downstream multiplexing with asynchronous HTTP/1.1 and TLS upstreams.
-- Native upstream HTTP/2 over TLS ALPN and explicit h2c (blocking path).
+- Native upstream HTTP/2 over TLS ALPN and explicit h2c, with asynchronous
+  multiplexed streams, retries and connect-time failover.
 
 Known limitations:
 
-- Async upstream HTTP/2 and async retries/failover are not implemented yet.
-- Explicit H2/h2c upstreams still use the blocking proxy path and do not
-  multiplex concurrently.
 - HTTP/3, WebSocket/Upgrade and CONNECT tunnels are not implemented.
+- gRPC is not implemented yet.
+- Upstream client certificates/mTLS, ACME and certificate automation are not
+  implemented yet.
 
 ## CLI
 
