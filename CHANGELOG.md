@@ -5,7 +5,7 @@ All notable changes to Janus are documented here. The format follows
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) with the
 pre-1.0 convention that breaking changes bump the minor version.
 
-## [Unreleased]
+## [v0.1.3] - 2026-12-04
 
 ### Added
 
