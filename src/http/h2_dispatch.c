@@ -627,6 +627,14 @@ int janus_h2_dispatch_flush(janus_h2_dispatch_t *dispatch, janus_buffer_t *outpu
         if (result != 0) {
             return result;
         }
+        if (stream->async_proxy != NULL && stream->async_headers_sent && !stream->async_body_done &&
+            !stream->response.ended) {
+            result = janus_h2_dispatch_proxy_step(dispatch, stream->stream_id, false, false, output,
+                                                  error);
+            if (result != 0) {
+                return result;
+            }
+        }
         if (stream->async_proxy != NULL && stream->async_body_done && !stream->response.ended) {
             result = janus_proxy_async_end_h2(stream->async_proxy, &stream->response, error);
             if (result == 0) {

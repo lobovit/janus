@@ -26,6 +26,8 @@ pre-1.0 convention that breaking changes bump the minor version.
 
 ### Fixed
 
+- Resume HTTP/2 proxy body delivery when a blocked stream window reopens and
+  the upstream body was already buffered.
 - Return HTTP/2 stream flow-control credit for DATA padding.
 - Forward a single canonical `X-Request-ID` even when the client sends invalid
   or duplicate values.
