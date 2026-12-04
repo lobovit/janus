@@ -298,14 +298,21 @@ static int janus_h2_dispatch_finish_headers(janus_h2_dispatch_t *dispatch,
     size_t route_index = 0;
     int result;
 
-    result = janus_h2_hpack_decode_context(
-        dispatch->decoder, janus_buffer_const_data(&stream->block),
-        janus_buffer_length(&stream->block), fields, sizeof(fields) / sizeof(fields[0]), &count,
-        &consumed, dispatch->max_header_list);
-    janus_buffer_clear(&stream->block);
-    if (result != 0) {
-        JANUS_ERROR_SET(error, result, "invalid HTTP/2 header block");
-        return result;
+    {
+        size_t block_length = janus_buffer_length(&stream->block);
+
+        result = janus_h2_hpack_decode_context(
+            dispatch->decoder, janus_buffer_const_data(&stream->block), block_length, fields,
+            sizeof(fields) / sizeof(fields[0]), &count, &consumed, dispatch->max_header_list);
+        janus_buffer_clear(&stream->block);
+        if (result != 0) {
+            JANUS_ERROR_SET(error, result, "invalid HTTP/2 header block");
+            return result;
+        }
+        if (consumed != block_length) {
+            JANUS_ERROR_SET(error, -EINVAL, "trailing data in HTTP/2 header block");
+            return -EINVAL;
+        }
     }
     janus_http_request_init(&request, stream->pool);
     result = janus_h2_request_from_headers(fields, count, end_stream, &dispatch->limits, &request,
@@ -405,11 +412,19 @@ static int janus_h2_dispatch_handle_headers(janus_h2_dispatch_t *dispatch,
         size_t consumed = 0;
 
         stream->trailers_end_stream = stream->header_end_stream;
-        result = janus_h2_hpack_decode_context(
-            dispatch->decoder, janus_buffer_const_data(&stream->block),
-            janus_buffer_length(&stream->block), trailers, sizeof(trailers) / sizeof(trailers[0]),
-            &count, &consumed, dispatch->max_header_list);
-        janus_buffer_clear(&stream->block);
+        {
+            size_t block_length = janus_buffer_length(&stream->block);
+
+            result = janus_h2_hpack_decode_context(
+                dispatch->decoder, janus_buffer_const_data(&stream->block), block_length, trailers,
+                sizeof(trailers) / sizeof(trailers[0]), &count, &consumed,
+                dispatch->max_header_list);
+            janus_buffer_clear(&stream->block);
+            if (result == 0 && consumed != block_length) {
+                JANUS_ERROR_SET(error, -EINVAL, "trailing data in HTTP/2 trailer block");
+                result = -EINVAL;
+            }
+        }
         if (result == 0) {
             result = janus_h2_dispatch_store_trailers(dispatch, stream, trailers, count, error);
         }
@@ -443,12 +458,21 @@ static int janus_h2_dispatch_handle_continuation(janus_h2_dispatch_t *dispatch,
         janus_h2_header_field_t trailers[16];
         size_t count = 0;
         size_t consumed = 0;
-        int result = janus_h2_hpack_decode_context(
-            dispatch->decoder, janus_buffer_const_data(&stream->block),
-            janus_buffer_length(&stream->block), trailers, sizeof(trailers) / sizeof(trailers[0]),
-            &count, &consumed, dispatch->max_header_list);
+        int result;
 
-        janus_buffer_clear(&stream->block);
+        {
+            size_t block_length = janus_buffer_length(&stream->block);
+
+            result = janus_h2_hpack_decode_context(
+                dispatch->decoder, janus_buffer_const_data(&stream->block), block_length, trailers,
+                sizeof(trailers) / sizeof(trailers[0]), &count, &consumed,
+                dispatch->max_header_list);
+            janus_buffer_clear(&stream->block);
+            if (result == 0 && consumed != block_length) {
+                JANUS_ERROR_SET(error, -EINVAL, "trailing data in HTTP/2 trailer block");
+                result = -EINVAL;
+            }
+        }
         if (result == 0) {
             result = janus_h2_dispatch_store_trailers(dispatch, stream, trailers, count, error);
         }

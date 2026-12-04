@@ -386,11 +386,13 @@ int janus_h2_client_request(janus_io_t *io, const janus_http_request_t *request,
     }
     authority_len = request->host_len;
     for (header = request->headers.head; header != NULL; header = header->next) {
-        if (!janus_h2_client_skip_header(header->name, header->name_len)) {
+        if (!janus_h2_client_skip_header(header->name, header->name_len) &&
+            !(request->request_id != NULL &&
+              janus_http_header_name_equals(header->name, header->name_len, "x-request-id"))) {
             field_count++;
         }
     }
-    fields = (janus_h2_header_field_t *)calloc(field_count + 4u, sizeof(*fields));
+    fields = (janus_h2_header_field_t *)calloc(field_count + 5u, sizeof(*fields));
     if (fields == NULL) {
         JANUS_ERROR_SET(error, -ENOMEM, "out of memory encoding HTTP/2 request headers");
         return -ENOMEM;
@@ -403,7 +405,9 @@ int janus_h2_client_request(janus_io_t *io, const janus_http_request_t *request,
     for (header = request->headers.head; header != NULL; header = header->next) {
         char *name;
 
-        if (janus_h2_client_skip_header(header->name, header->name_len)) {
+        if (janus_h2_client_skip_header(header->name, header->name_len) ||
+            (request->request_id != NULL &&
+             janus_http_header_name_equals(header->name, header->name_len, "x-request-id"))) {
             continue;
         }
         name = janus_h2_client_copy_lower(pool, header->name, header->name_len);
@@ -415,6 +419,13 @@ int janus_h2_client_request(janus_io_t *io, const janus_http_request_t *request,
         fields[index].name_len = header->name_len;
         fields[index].value = header->value;
         fields[index].value_len = header->value_len;
+        index++;
+    }
+    if (request->request_id != NULL) {
+        fields[index].name = "x-request-id";
+        fields[index].name_len = 12;
+        fields[index].value = request->request_id;
+        fields[index].value_len = request->request_id_len;
         index++;
     }
 
@@ -591,13 +602,23 @@ int janus_h2_client_request(janus_io_t *io, const janus_http_request_t *request,
                 size_t count = 0;
                 size_t consumed = 0;
 
-                result = janus_h2_hpack_decode_context(
-                    decoder, janus_buffer_const_data(&header_block),
-                    janus_buffer_length(&header_block), decoded, 128, &count, &consumed, 65536);
-                janus_buffer_clear(&header_block);
-                if (result != 0) {
-                    JANUS_ERROR_SET(error, result, "invalid HTTP/2 upstream headers");
-                    break;
+                {
+                    size_t block_length = janus_buffer_length(&header_block);
+
+                    result = janus_h2_hpack_decode_context(
+                        decoder, janus_buffer_const_data(&header_block), block_length, decoded, 128,
+                        &count, &consumed, 65536);
+                    janus_buffer_clear(&header_block);
+                    if (result != 0) {
+                        JANUS_ERROR_SET(error, result, "invalid HTTP/2 upstream headers");
+                        break;
+                    }
+                    if (consumed != block_length) {
+                        JANUS_ERROR_SET(error, -EINVAL,
+                                        "trailing data in HTTP/2 upstream header block");
+                        result = -EINVAL;
+                        break;
+                    }
                 }
                 result = janus_h2_client_apply_headers(decoded, count, response, &headers_done,
                                                        pending_end_stream, &done);
@@ -616,13 +637,23 @@ int janus_h2_client_request(janus_io_t *io, const janus_http_request_t *request,
                 size_t count = 0;
                 size_t consumed = 0;
 
-                result = janus_h2_hpack_decode_context(
-                    decoder, janus_buffer_const_data(&header_block),
-                    janus_buffer_length(&header_block), decoded, 128, &count, &consumed, 65536);
-                janus_buffer_clear(&header_block);
-                if (result != 0) {
-                    JANUS_ERROR_SET(error, result, "invalid HTTP/2 upstream headers");
-                    break;
+                {
+                    size_t block_length = janus_buffer_length(&header_block);
+
+                    result = janus_h2_hpack_decode_context(
+                        decoder, janus_buffer_const_data(&header_block), block_length, decoded, 128,
+                        &count, &consumed, 65536);
+                    janus_buffer_clear(&header_block);
+                    if (result != 0) {
+                        JANUS_ERROR_SET(error, result, "invalid HTTP/2 upstream headers");
+                        break;
+                    }
+                    if (consumed != block_length) {
+                        JANUS_ERROR_SET(error, -EINVAL,
+                                        "trailing data in HTTP/2 upstream header block");
+                        result = -EINVAL;
+                        break;
+                    }
                 }
                 result = janus_h2_client_apply_headers(decoded, count, response, &headers_done,
                                                        pending_end_stream, &done);

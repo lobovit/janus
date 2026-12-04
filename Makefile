@@ -289,7 +289,7 @@ else
 	@cp -f tests/fuzz/corpus/http/* build/fuzz/corpus/http/
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=fuzzer,address $(LIB_SRC) $(FUZZ_HTTP1_SRC) \
 		-o build/fuzz/janus_fuzz_http1 $(LDLIBS)
-	./build/fuzz/janus_fuzz_http1 build/fuzz/corpus/http -max_total_time=$(FUZZ_TIME)
+	./build/fuzz/janus_fuzz_http1 build/fuzz/corpus/http -dict=tests/fuzz/dictionaries/http.dict -max_total_time=$(FUZZ_TIME)
 endif
 
 fuzz-json:
@@ -300,7 +300,7 @@ else
 	@cp -f tests/fuzz/corpus/json/* build/fuzz/corpus/json/
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=fuzzer,address $(LIB_SRC) $(FUZZ_JSON_SRC) \
 		-o build/fuzz/janus_fuzz_json $(LDLIBS)
-	./build/fuzz/janus_fuzz_json build/fuzz/corpus/json -max_total_time=$(FUZZ_TIME)
+	./build/fuzz/janus_fuzz_json build/fuzz/corpus/json -dict=tests/fuzz/dictionaries/json.dict -max_total_time=$(FUZZ_TIME)
 endif
 
 fuzz-hpack:
@@ -311,7 +311,7 @@ else
 	@cp -f tests/fuzz/corpus/hpack/* build/fuzz/corpus/hpack/
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=fuzzer,address $(LIB_SRC) $(FUZZ_HPACK_SRC) \
 		-o build/fuzz/janus_fuzz_hpack $(LDLIBS)
-	./build/fuzz/janus_fuzz_hpack build/fuzz/corpus/hpack -max_total_time=$(FUZZ_TIME)
+	./build/fuzz/janus_fuzz_hpack build/fuzz/corpus/hpack -dict=tests/fuzz/dictionaries/hpack.dict -max_total_time=$(FUZZ_TIME)
 endif
 
 fuzz-h2:
@@ -322,7 +322,7 @@ else
 	@cp -f tests/fuzz/corpus/h2/* build/fuzz/corpus/h2/ 2>/dev/null || true
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=fuzzer,address $(LIB_SRC) $(FUZZ_H2_SRC) \
 		-o build/fuzz/janus_fuzz_h2 $(LDLIBS)
-	./build/fuzz/janus_fuzz_h2 build/fuzz/corpus/h2 -max_total_time=$(FUZZ_TIME)
+	./build/fuzz/janus_fuzz_h2 build/fuzz/corpus/h2 -dict=tests/fuzz/dictionaries/h2.dict -max_total_time=$(FUZZ_TIME)
 endif
 
 fuzz-smoke:

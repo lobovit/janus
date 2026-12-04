@@ -879,17 +879,21 @@ static int janus_h2_async_session_decode_headers(janus_h2_async_session_t *sessi
     janus_h2_header_field_t decoded[128];
     size_t count = 0;
     size_t consumed = 0;
+    size_t block_length = janus_buffer_length(&session->header_block);
     janus_h2_async_stream_t *stream;
     int result;
 
     result = janus_h2_hpack_decode_context(
-        session->decoder, janus_buffer_const_data(&session->header_block),
-        janus_buffer_length(&session->header_block), decoded, sizeof(decoded) / sizeof(decoded[0]),
-        &count, &consumed, JANUS_H2_ASYNC_MAX_HEADER_LIST);
+        session->decoder, janus_buffer_const_data(&session->header_block), block_length, decoded,
+        sizeof(decoded) / sizeof(decoded[0]), &count, &consumed, JANUS_H2_ASYNC_MAX_HEADER_LIST);
     janus_buffer_clear(&session->header_block);
     if (result != 0) {
         JANUS_ERROR_SET(error, result, "invalid HTTP/2 async headers");
         return result;
+    }
+    if (consumed != block_length) {
+        JANUS_ERROR_SET(error, -EINVAL, "trailing data in HTTP/2 async header block");
+        return -EINVAL;
     }
     stream = janus_h2_async_find_stream(session, stream_id);
     if (stream == NULL || stream->failed) {
@@ -1080,6 +1084,15 @@ static int janus_h2_async_session_handle_frame(janus_h2_async_session_t *session
                 if ((header->flags & JANUS_H2_FLAG_END_STREAM) != 0) {
                     stream->body_done = true;
                     stream->end_stream_received = true;
+                } else if (data_len != header->length) {
+                    uint32_t padding_total = (uint32_t)(header->length - data_len);
+
+                    result = janus_h2_window_update_encode(&session->outgoing, header->stream_id,
+                                                           padding_total);
+                    if (result != 0) {
+                        return result;
+                    }
+                    stream->recv_window += (int64_t)padding_total;
                 }
             } else if ((header->flags & JANUS_H2_FLAG_END_STREAM) != 0 && stream != NULL) {
                 stream->body_done = true;
@@ -1317,11 +1330,13 @@ static int janus_h2_async_build_request_fields(janus_h2_async_stream_t *stream,
         return -ENOMEM;
     }
     for (header = request->headers.head; header != NULL; header = header->next) {
-        if (!janus_h2_async_skip_header(header->name, header->name_len)) {
+        if (!janus_h2_async_skip_header(header->name, header->name_len) &&
+            !(request->request_id != NULL &&
+              janus_http_header_name_equals(header->name, header->name_len, "x-request-id"))) {
             field_count++;
         }
     }
-    fields = (janus_h2_header_field_t *)calloc(field_count + 4u, sizeof(*fields));
+    fields = (janus_h2_header_field_t *)calloc(field_count + 5u, sizeof(*fields));
     if (fields == NULL) {
         JANUS_ERROR_SET(error, -ENOMEM, "out of memory encoding HTTP/2 async request");
         return -ENOMEM;
@@ -1334,10 +1349,12 @@ static int janus_h2_async_build_request_fields(janus_h2_async_stream_t *stream,
     for (header = request->headers.head; header != NULL; header = header->next) {
         char *name;
 
-        if (janus_h2_async_skip_header(header->name, header->name_len)) {
+        if (janus_h2_async_skip_header(header->name, header->name_len) ||
+            (request->request_id != NULL &&
+             janus_http_header_name_equals(header->name, header->name_len, "x-request-id"))) {
             continue;
         }
-        if (index >= field_count + 4u) {
+        if (index >= field_count + 5u) {
             free(fields);
             JANUS_ERROR_SET(error, -EOVERFLOW, "HTTP/2 async request header overflow");
             return -EOVERFLOW;
@@ -1352,6 +1369,13 @@ static int janus_h2_async_build_request_fields(janus_h2_async_stream_t *stream,
         fields[index].name_len = header->name_len;
         fields[index].value = header->value;
         fields[index].value_len = header->value_len;
+        index++;
+    }
+    if (request->request_id != NULL) {
+        fields[index].name = "x-request-id";
+        fields[index].name_len = 12;
+        fields[index].value = request->request_id;
+        fields[index].value_len = request->request_id_len;
         index++;
     }
     stream->request_fields = fields;

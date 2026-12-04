@@ -5,6 +5,21 @@ All notable changes to Janus are documented here. The format follows
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) with the
 pre-1.0 convention that breaking changes bump the minor version.
 
+## [Unreleased]
+
+### Added
+
+- Fuzzing dictionaries for HTTP/1, JSON, HPACK and HTTP/2, plus a stateful
+  HPACK harness that decodes two blocks per input.
+
+### Fixed
+
+- Return HTTP/2 stream flow-control credit for DATA padding.
+- Forward a single canonical `X-Request-ID` even when the client sends invalid
+  or duplicate values.
+- Reject trailing bytes after HPACK header and trailer blocks on downstream and
+  upstream HTTP/2 paths.
+
 ## [v0.1.2] - 2026-12-03
 
 ### Added

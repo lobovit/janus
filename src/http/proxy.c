@@ -1447,7 +1447,9 @@ static int janus_proxy_build_request(const janus_http_request_t *request,
 
     for (header = request->headers.head; header != NULL; header = header->next) {
         if (janus_proxy_header_skip(header->name, header->name_len) ||
-            janus_proxy_nominated(&request->headers, header->name, header->name_len)) {
+            janus_proxy_nominated(&request->headers, header->name, header->name_len) ||
+            (request->request_id != NULL &&
+             janus_http_header_name_equals(header->name, header->name_len, "x-request-id"))) {
             continue;
         }
         if (janus_buffer_append(output, header->name, header->name_len) != 0 ||
@@ -1456,6 +1458,12 @@ static int janus_proxy_build_request(const janus_http_request_t *request,
             janus_buffer_append(output, "\r\n", sizeof("\r\n") - 1u) != 0) {
             goto overflow;
         }
+    }
+    if (request->request_id != NULL &&
+        (janus_buffer_append(output, "X-Request-ID: ", sizeof("X-Request-ID: ") - 1u) != 0 ||
+         janus_buffer_append(output, request->request_id, request->request_id_len) != 0 ||
+         janus_buffer_append(output, "\r\n", sizeof("\r\n") - 1u) != 0)) {
+        goto overflow;
     }
 
     if (janus_buffer_append(output, "Host: ", sizeof("Host: ") - 1u) != 0) {
