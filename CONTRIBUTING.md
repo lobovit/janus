@@ -118,7 +118,8 @@ technical reason.
   with the `h2` package. Run `make integration`; the suite starts the real
   binary, uses ephemeral ports and covers HTTP/1.1 framing, proxy/retry/pool,
   admin, h2c, HTTP/2 flow control/trailers/reset, multiplexing, TLS/ALPN, SNI,
-  mTLS modes/EKU and Host/SNI 421 enforcement.
+  mTLS modes/EKU, Host/SNI 421 enforcement and hostile upstream
+  status/field-value handling.
 - Run `make check`, `make analyze` and relevant fuzz targets before opening a PR.
 
 ## Adding features

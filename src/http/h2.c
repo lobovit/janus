@@ -6,6 +6,8 @@
 
 #include "h2_huffman_table.h"
 
+#include "janus/http/headers.h"
+
 typedef struct janus_h2_static_entry {
     const char *name;
     const char *value;
@@ -983,7 +985,26 @@ int janus_h2_hpack_encode_context(janus_h2_hpack_context_t *context,
 
     for (index = 0; index < count; index++) {
         const janus_h2_header_field_t *field = &fields[index];
-        uint64_t match =
+        size_t name_index;
+        uint64_t match;
+
+        if (field->name == NULL || field->name_len == 0 ||
+            !janus_http_header_value_valid(field->value, field->value_len)) {
+            return -EINVAL;
+        }
+        if (field->name[0] != ':') {
+            if (!janus_http_header_name_valid(field->name, field->name_len, false)) {
+                return -EINVAL;
+            }
+            for (name_index = 0; name_index < field->name_len; name_index++) {
+                unsigned char ch = (unsigned char)field->name[name_index];
+
+                if (ch >= 'A' && ch <= 'Z') {
+                    return -EINVAL;
+                }
+            }
+        }
+        match =
             janus_h2_hpack_find_exact(field->name, field->name_len, field->value, field->value_len);
 
         if (match == 0) {

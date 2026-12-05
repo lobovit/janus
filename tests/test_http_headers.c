@@ -53,7 +53,15 @@ int test_http_headers_validation(void) {
     JT_ASSERT(janus_http_header_name_valid("X_Test", 6, true));
     JT_ASSERT(!janus_http_header_name_valid("X Test", 6, true));
     JT_ASSERT(janus_http_header_value_valid("a\tb", 3));
+    JT_ASSERT(janus_http_header_value_valid("a b", 3));
     JT_ASSERT(!janus_http_header_value_valid("a\x01b", 3));
+    JT_ASSERT(!janus_http_header_value_valid(" leading", 8));
+    JT_ASSERT(!janus_http_header_value_valid("trailing ", 9));
+    JT_ASSERT(!janus_http_header_value_valid("\tvalue", 6));
+    JT_ASSERT(!janus_http_header_value_valid("value\t", 6));
+    JT_ASSERT(!janus_http_header_value_valid("a\x7f"
+                                             "b",
+                                             3));
 
     janus_pool_destroy(pool);
     return 0;

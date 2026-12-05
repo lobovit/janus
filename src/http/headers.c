@@ -118,6 +118,12 @@ bool janus_http_header_value_valid(const char *value, size_t value_len) {
     if (value == NULL) {
         return value_len == 0;
     }
+    if (value_len != 0) {
+        if (value[0] == ' ' || value[0] == '\t' || value[value_len - 1u] == ' ' ||
+            value[value_len - 1u] == '\t') {
+            return false;
+        }
+    }
 
     for (index = 0; index < value_len; index++) {
         unsigned char byte = (unsigned char)value[index];

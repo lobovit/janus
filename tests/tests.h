@@ -80,6 +80,7 @@ int test_connection_keep_alive(void);
 int test_connection_body_and_errors(void);
 int test_connection_reverse_proxy_failure(void);
 int test_connection_reverse_proxy_success(void);
+int test_connection_reverse_proxy_early_hints(void);
 int test_connection_reverse_proxy_chunked(void);
 int test_connection_reverse_proxy_keep_alive(void);
 int test_connection_reverse_proxy_pool(void);

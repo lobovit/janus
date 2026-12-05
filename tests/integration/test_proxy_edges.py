@@ -186,6 +186,60 @@ class ProxyEdgeTests(unittest.TestCase):
                     connection.close()
                 self.assertEqual(upstream.connection_count, 1)
 
+    def test_upstream_strict_status_and_field_validation(self):
+        paths = iter(["/early", "/100", "/101", "/102", "/nul", "/control"])
+
+        def responder(sock, index, method, headers, body):
+            path = next(paths)
+            if path == "/early":
+                _write(
+                    sock,
+                    b"HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                )
+            elif path == "/100":
+                _write(sock, b"HTTP/1.1 100 Continue\r\n\r\n")
+            elif path == "/101":
+                _write(sock, b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n")
+            elif path == "/102":
+                _write(sock, b"HTTP/1.1 102 Processing\r\n\r\n")
+            elif path == "/nul":
+                _write(
+                    sock,
+                    b"HTTP/1.1 200 O\x00K\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                )
+            elif path == "/control":
+                _write(
+                    sock,
+                    b"HTTP/1.1 200 OK\r\nX-Test: a\x01b\r\nContent-Length: 2\r\n"
+                    b"Connection: close\r\n\r\nok",
+                )
+            else:
+                _write(sock, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+
+        with _RawUpstream(responder) as upstream:
+            port = free_port()
+            config = f":{port} {{\n    reverse_proxy 127.0.0.1:{upstream.server_address[1]}\n}}\n"
+            with Janus(config, [port]):
+                expectations = {
+                    "/early": 200,
+                    "/100": 502,
+                    "/101": 502,
+                    "/102": 502,
+                    "/nul": 502,
+                    "/control": 502,
+                }
+                for path, expected in expectations.items():
+                    with self.subTest(path=path):
+                        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                        try:
+                            connection.request("GET", path)
+                            response = connection.getresponse()
+                            self.assertEqual(response.status, expected)
+                            response.read()
+                        finally:
+                            connection.close()
+
     def test_forwarded_headers(self):
         def responder(sock, index, method, headers, body):
             body = f"{headers.get('host')}|{headers.get('x-forwarded-proto')}".encode()

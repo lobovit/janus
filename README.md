@@ -245,6 +245,9 @@ the adapter is omitted, `.json` selects JSON and anything else selects Caddyfile
 - TLS: optional TLS 1.2+ termination; certificate/key pairs are checked before
   listeners start. Optional mTLS verifies the client purpose/EKU, chain depth,
   CA and CRL, and enforces Host/SNI consistency to prevent domain fronting.
+- Upstream hardening: only 103 interim responses are accepted; unsupported 1xx,
+  invalid status reasons and invalid field values are rejected. CR/LF/NUL are
+  blocked both when parsing and when serializing headers/trailers.
 - Upstream hygiene: hop-by-hop and `Connection`-nominated headers are removed,
   and `X-Forwarded-*` values are rebuilt instead of trusted.
 

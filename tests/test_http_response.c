@@ -130,6 +130,10 @@ int test_http_response_errors(void) {
     JT_ASSERT_EQ_I64(janus_http_response_add_header(&response, "Content-Length", 14, "1", 1),
                      -EINVAL);
     JT_ASSERT_EQ_I64(janus_http_response_add_header(&response, "X-Test", 6, "a\r\nb", 4), -EINVAL);
+    JT_ASSERT_EQ_I64(janus_http_response_add_header(&response, "X-Test", 6, " leading", 8),
+                     -EINVAL);
+    JT_ASSERT_EQ_I64(janus_http_response_add_header(&response, "X-Test", 6, "trailing ", 9),
+                     -EINVAL);
     JT_ASSERT_EQ_I64(janus_http_response_set_status(&response, 100), -EINVAL);
     JT_ASSERT_EQ_I64(janus_http_response_set_status(&response, 600), -EINVAL);
     JT_ASSERT_EQ_I64(janus_http_response_write(&response, "x", 1), -EINVAL);

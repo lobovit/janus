@@ -206,6 +206,10 @@ int janus_http_response_send_headers(janus_http_response_t *response) {
     }
 
     for (header = response->headers.head; header != NULL; header = header->next) {
+        if (!janus_http_header_name_valid(header->name, header->name_len, false) ||
+            !janus_http_header_value_valid(header->value, header->value_len)) {
+            return -EINVAL;
+        }
         result = janus_http_response_append(response->output, header->name, header->name_len);
         if (result != 0) {
             return result;
@@ -290,6 +294,10 @@ int janus_http_response_end(janus_http_response_t *response) {
             return result;
         }
         for (trailer = response->trailers.head; trailer != NULL; trailer = trailer->next) {
+            if (!janus_http_header_name_valid(trailer->name, trailer->name_len, false) ||
+                !janus_http_header_value_valid(trailer->value, trailer->value_len)) {
+                return -EINVAL;
+            }
             result = janus_http_response_append(response->output, trailer->name, trailer->name_len);
             if (result == 0) {
                 result = janus_http_response_append(response->output, ": ", 2);

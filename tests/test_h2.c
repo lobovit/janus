@@ -208,6 +208,24 @@ int test_h2_hpack_encode_context(void) {
     JT_ASSERT_MEM_EQ(output[0].value, "GET", 3);
     JT_ASSERT_MEM_EQ(output[1].name, "x-test", 6);
     JT_ASSERT_MEM_EQ(output[1].value, "value", 5);
+
+    {
+        static const janus_h2_header_field_t invalid_value = {"x-test", 6, "a\r\nb", 4};
+        static const janus_h2_header_field_t leading_space = {"x-test", 6, " value", 6};
+        static const janus_h2_header_field_t uppercase_name = {"X-Test", 6, "value", 5};
+        static const janus_h2_header_field_t invalid_name = {"x test", 6, "value", 5};
+
+        janus_buffer_clear(&encoded);
+        JT_ASSERT_EQ_I64(janus_h2_hpack_encode_context(encoder, &invalid_value, 1, &encoded),
+                         -EINVAL);
+        JT_ASSERT_EQ_I64(janus_h2_hpack_encode_context(encoder, &leading_space, 1, &encoded),
+                         -EINVAL);
+        JT_ASSERT_EQ_I64(janus_h2_hpack_encode_context(encoder, &uppercase_name, 1, &encoded),
+                         -EINVAL);
+        JT_ASSERT_EQ_I64(janus_h2_hpack_encode_context(encoder, &invalid_name, 1, &encoded),
+                         -EINVAL);
+    }
+
     janus_buffer_free(&encoded);
     janus_h2_hpack_context_destroy(decoder);
     janus_h2_hpack_context_destroy(encoder);

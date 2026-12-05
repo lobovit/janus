@@ -189,6 +189,36 @@ class H2Tests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(body, b"h2c")
 
+    def test_h2c_accepts_request_trailers(self):
+        port = free_port()
+        config = f':{port} {{\n    respond "trailers-ok" 200\n}}\n'
+        with Janus(config, [port]):
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                sock.settimeout(5)
+                connection = H2Connection(
+                    config=H2Configuration(client_side=True, header_encoding="utf-8")
+                )
+                connection.initiate_connection()
+                sock.sendall(connection.data_to_send())
+                connection.send_headers(
+                    1,
+                    [
+                        (":method", "POST"),
+                        (":scheme", "http"),
+                        (":authority", f"127.0.0.1:{port}"),
+                        (":path", "/"),
+                    ],
+                    end_stream=False,
+                )
+                connection.send_data(1, b"body", end_stream=False)
+                connection.send_headers(1, [("x-trailer", "ok")], end_stream=True)
+                sock.sendall(connection.data_to_send())
+                ended, status, body, trailers = read_h2_response(sock, connection)
+                self.assertTrue(ended)
+                self.assertEqual(status, 200)
+                self.assertEqual(body, b"trailers-ok")
+                self.assertEqual(trailers, {})
+
     def test_h2c_reverse_proxy(self):
         upstream = _UpstreamServer(("127.0.0.1", 0), _UpstreamHandler)
         thread = threading.Thread(target=upstream.serve_forever, daemon=True)

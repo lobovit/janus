@@ -5,6 +5,22 @@ All notable changes to Janus are documented here. The format follows
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) with the
 pre-1.0 convention that breaking changes bump the minor version.
 
+## [Unreleased]
+
+### Added
+
+- Strict Edge MVP: upstream 103 interim responses are accepted and discarded,
+  unsupported/invalid 1xx and status reason phrases are rejected.
+- RFC 9110 field-value validation rejects leading/trailing SP/HTAB and invalid
+  control bytes on HTTP/1.1, HTTP/2 and trailers.
+- HTTP/2 trailers from clients are accepted and validated without treating
+  them as a protocol error.
+
+### Security
+
+- Header and trailer serialization rejects CR, LF, NUL and invalid field names
+  at both HTTP/1.1 and HPACK emission points.
+
 ## [v0.1.3] - 2026-12-04
 
 ### Added

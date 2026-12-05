@@ -68,6 +68,7 @@ int main(void) {
         {"connection: body and errors", test_connection_body_and_errors},
         {"connection: reverse_proxy failure", test_connection_reverse_proxy_failure},
         {"connection: reverse_proxy success", test_connection_reverse_proxy_success},
+        {"connection: reverse_proxy early hints", test_connection_reverse_proxy_early_hints},
         {"connection: reverse_proxy chunked", test_connection_reverse_proxy_chunked},
         {"connection: reverse_proxy keep-alive", test_connection_reverse_proxy_keep_alive},
         {"connection: reverse_proxy pool", test_connection_reverse_proxy_pool},
