@@ -34,12 +34,17 @@ typedef struct janus_proxy_runtime {
     uint32_t max_idle_per_upstream;
     uint32_t max_idle_total;
     uint32_t max_upstream_header_bytes;
+    uint32_t max_upstream_header_count;
 } janus_proxy_runtime_t;
 
 static janus_proxy_runtime_t janus_proxy_runtime = {
-    JANUS_DEFAULT_UPSTREAM_CONNECT_MS, JANUS_DEFAULT_UPSTREAM_IO_MS,
-    JANUS_DEFAULT_POOL_IDLE_MS,        JANUS_DEFAULT_MAX_IDLE_PER_UPSTREAM,
-    JANUS_DEFAULT_MAX_IDLE_TOTAL,      JANUS_DEFAULT_MAX_UPSTREAM_HEADER_BYTES,
+    JANUS_DEFAULT_UPSTREAM_CONNECT_MS,
+    JANUS_DEFAULT_UPSTREAM_IO_MS,
+    JANUS_DEFAULT_POOL_IDLE_MS,
+    JANUS_DEFAULT_MAX_IDLE_PER_UPSTREAM,
+    JANUS_DEFAULT_MAX_IDLE_TOTAL,
+    JANUS_DEFAULT_MAX_UPSTREAM_HEADER_BYTES,
+    JANUS_DEFAULT_MAX_UPSTREAM_HEADER_COUNT,
 };
 
 static atomic_uint janus_proxy_round_robin;
@@ -157,6 +162,8 @@ static void janus_proxy_pool_entry_discard(janus_proxy_pool_entry_t *entry) {
 }
 
 void janus_http_proxy_set_runtime(const janus_config_t *config) {
+    uint32_t upstream_header_count = JANUS_DEFAULT_MAX_UPSTREAM_HEADER_COUNT;
+
     if (config == NULL) {
         janus_proxy_runtime.connect_timeout_ms = JANUS_DEFAULT_UPSTREAM_CONNECT_MS;
         janus_proxy_runtime.io_timeout_ms = JANUS_DEFAULT_UPSTREAM_IO_MS;
@@ -164,6 +171,7 @@ void janus_http_proxy_set_runtime(const janus_config_t *config) {
         janus_proxy_runtime.max_idle_per_upstream = JANUS_DEFAULT_MAX_IDLE_PER_UPSTREAM;
         janus_proxy_runtime.max_idle_total = JANUS_DEFAULT_MAX_IDLE_TOTAL;
         janus_proxy_runtime.max_upstream_header_bytes = JANUS_DEFAULT_MAX_UPSTREAM_HEADER_BYTES;
+        janus_proxy_runtime.max_upstream_header_count = JANUS_DEFAULT_MAX_UPSTREAM_HEADER_COUNT;
         return;
     }
 
@@ -173,6 +181,12 @@ void janus_http_proxy_set_runtime(const janus_config_t *config) {
     janus_proxy_runtime.max_idle_per_upstream = config->proxy.max_idle_per_upstream;
     janus_proxy_runtime.max_idle_total = config->proxy.max_idle_total;
     janus_proxy_runtime.max_upstream_header_bytes = config->proxy.max_upstream_header_bytes;
+    if (config->limits.max_header_count != 0) {
+        upstream_header_count = config->limits.max_header_count > UINT32_MAX
+                                    ? UINT32_MAX
+                                    : (uint32_t)config->limits.max_header_count;
+    }
+    janus_proxy_runtime.max_upstream_header_count = upstream_header_count;
 }
 
 static janus_proxy_health_entry_t *
@@ -615,6 +629,7 @@ static int janus_proxy_parse_headers(janus_pool_t *pool, const unsigned char *da
                                      size_t header_end, janus_proxy_response_meta_t *meta,
                                      janus_error_t *error) {
     size_t position = 0;
+    size_t header_count = 0;
     bool has_transfer_encoding = false;
     bool have_status = false;
 
@@ -657,6 +672,11 @@ static int janus_proxy_parse_headers(janus_pool_t *pool, const unsigned char *da
             JANUS_ERROR_SET(error, -EIO, "obsolete upstream line folding");
             return -EIO;
         }
+        if (header_count >= janus_proxy_runtime.max_upstream_header_count) {
+            JANUS_ERROR_SET(error, -EIO, "too many upstream response headers");
+            return -EIO;
+        }
+        header_count++;
 
         {
             const char *colon = (const char *)memchr(line, ':', line_len);

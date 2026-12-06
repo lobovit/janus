@@ -187,7 +187,7 @@ class ProxyEdgeTests(unittest.TestCase):
                 self.assertEqual(upstream.connection_count, 1)
 
     def test_upstream_strict_status_and_field_validation(self):
-        paths = iter(["/early", "/100", "/101", "/102", "/nul", "/control"])
+        paths = iter(["/early", "/100", "/101", "/102", "/nul", "/control", "/many"])
 
         def responder(sock, index, method, headers, body):
             path = next(paths)
@@ -214,6 +214,14 @@ class ProxyEdgeTests(unittest.TestCase):
                     b"HTTP/1.1 200 OK\r\nX-Test: a\x01b\r\nContent-Length: 2\r\n"
                     b"Connection: close\r\n\r\nok",
                 )
+            elif path == "/many":
+                extra = b"".join(b"X-Test-%d: v\r\n" % index for index in range(101))
+                _write(
+                    sock,
+                    b"HTTP/1.1 200 OK\r\n"
+                    + extra
+                    + b"Content-Length: 2\r\nConnection: close\r\n\r\nok",
+                )
             else:
                 _write(sock, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
 
@@ -228,6 +236,7 @@ class ProxyEdgeTests(unittest.TestCase):
                     "/102": 502,
                     "/nul": 502,
                     "/control": 502,
+                    "/many": 502,
                 }
                 for path, expected in expectations.items():
                     with self.subTest(path=path):

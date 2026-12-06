@@ -99,6 +99,7 @@ int main(void) {
         {"h2: response headers and data", test_h2_response_headers_and_data},
         {"h2: response continuation and trailers", test_h2_response_continuation_and_trailers},
         {"h2: response flow control", test_h2_response_flow_control},
+        {"h2: response field validation", test_h2_response_field_validation},
         {"h2: dispatch respond", test_h2_dispatch_respond},
         {"h2: dispatch content-length overrun", test_h2_dispatch_content_length_overrun},
         {"h2: serve respond", test_h2_serve_respond},

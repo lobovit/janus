@@ -111,6 +111,7 @@ int test_h2_request_pseudo_header_rules(void);
 int test_h2_response_headers_and_data(void);
 int test_h2_response_continuation_and_trailers(void);
 int test_h2_response_flow_control(void);
+int test_h2_response_field_validation(void);
 int test_h2_dispatch_respond(void);
 int test_h2_dispatch_content_length_overrun(void);
 int test_h2_serve_respond(void);

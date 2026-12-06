@@ -205,3 +205,42 @@ int test_h2_response_flow_control(void) {
     janus_h2_hpack_context_destroy(encoder);
     return 0;
 }
+
+int test_h2_response_field_validation(void) {
+    static const janus_h2_header_field_t valid = {"x-test", 6, "value", 5};
+    static const janus_h2_header_field_t uppercase = {"X-Test", 6, "value", 5};
+    static const janus_h2_header_field_t leading = {"x-test", 6, " value", 6};
+    static const janus_h2_header_field_t control = {"x-test", 6,
+                                                    "a\x01"
+                                                    "b",
+                                                    3};
+    static const janus_h2_header_field_t connection = {"connection", 10, "close", 5};
+    static const janus_h2_header_field_t bad_name = {"x test", 6, "value", 5};
+    janus_h2_header_field_t status = {":status", 7, "200", 3};
+    int parsed = 0;
+
+    JT_ASSERT(janus_h2_header_fields_valid(&valid, 1));
+    JT_ASSERT(!janus_h2_header_fields_valid(&uppercase, 1));
+    JT_ASSERT(!janus_h2_header_fields_valid(&leading, 1));
+    JT_ASSERT(!janus_h2_header_fields_valid(&control, 1));
+    JT_ASSERT(!janus_h2_header_fields_valid(&connection, 1));
+    JT_ASSERT(!janus_h2_header_fields_valid(&bad_name, 1));
+
+    JT_ASSERT_EQ_I64(janus_h2_response_status_parse(&status, &parsed), 0);
+    JT_ASSERT_EQ_I64(parsed, 200);
+    status.value = "103";
+    JT_ASSERT_EQ_I64(janus_h2_response_status_parse(&status, &parsed), 0);
+    JT_ASSERT_EQ_I64(parsed, 103);
+    status.value = "100";
+    JT_ASSERT_EQ_I64(janus_h2_response_status_parse(&status, &parsed), 0);
+    status.value = "101";
+    JT_ASSERT_EQ_I64(janus_h2_response_status_parse(&status, &parsed), -EINVAL);
+    status.value = "102";
+    JT_ASSERT_EQ_I64(janus_h2_response_status_parse(&status, &parsed), -EINVAL);
+    status.value = "600";
+    JT_ASSERT_EQ_I64(janus_h2_response_status_parse(&status, &parsed), -EINVAL);
+    status.value = "20";
+    status.value_len = 2;
+    JT_ASSERT_EQ_I64(janus_h2_response_status_parse(&status, &parsed), -EINVAL);
+    return 0;
+}

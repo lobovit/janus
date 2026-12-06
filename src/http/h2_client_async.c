@@ -8,6 +8,7 @@
 
 #include "janus/core/deadline.h"
 #include "janus/http/h2.h"
+#include "janus/http/h2_response.h"
 #include "janus/http/method.h"
 #include "janus/platform/io.h"
 #include "janus/platform/net.h"
@@ -804,45 +805,48 @@ static int janus_h2_async_session_fail(janus_h2_async_session_t *session, int co
 static int janus_h2_async_stream_apply_headers(janus_h2_async_stream_t *stream,
                                                const janus_h2_header_field_t *decoded, size_t count,
                                                bool end_stream) {
-    bool has_status = false;
+    bool status_seen = false;
+    bool seen_regular = false;
     int status = 0;
     size_t index;
 
     for (index = 0; index < count; index++) {
-        if (decoded[index].name_len == 7 && memcmp(decoded[index].name, ":status", 7) == 0) {
-            size_t digit;
+        const janus_h2_header_field_t *field = &decoded[index];
 
-            if (decoded[index].value_len != 3) {
+        if (field->name_len == 0) {
+            return -EINVAL;
+        }
+        if (field->name[0] == ':') {
+            if (stream->headers_done || status_seen || seen_regular ||
+                janus_h2_response_status_parse(field, &status) != 0) {
                 return -EINVAL;
             }
-            for (digit = 0; digit < decoded[index].value_len; digit++) {
-                if (decoded[index].value[digit] < '0' || decoded[index].value[digit] > '9') {
-                    return -EINVAL;
-                }
-                status = (status * 10) + (decoded[index].value[digit] - '0');
-            }
-            if (status < 100 || status > 599 || status == 101) {
-                return -EINVAL;
-            }
-            has_status = true;
+            status_seen = true;
+            continue;
+        }
+        seen_regular = true;
+        if (!janus_h2_header_fields_valid(field, 1)) {
+            return -EINVAL;
         }
     }
-    if (has_status && stream->headers_done) {
+    if (status_seen && stream->headers_done) {
         return -EINVAL;
     }
-    if (has_status && status < 200) {
+    if (status_seen && status < 200) {
         return end_stream ? -EINVAL : 0;
     }
-    if (!has_status && !stream->headers_done) {
+    if (!stream->headers_done && !status_seen) {
         return -EINVAL;
     }
-    if (stream->headers_done && !has_status && !end_stream) {
+    if (stream->headers_done && !end_stream) {
         return -EINVAL;
     }
     for (index = 0; index < count; index++) {
+        const janus_h2_header_field_t *field = &decoded[index];
         janus_http_headers_t *target;
+        int result;
 
-        if (decoded[index].name_len == 0 || decoded[index].name[0] == ':') {
+        if (field->name[0] == ':') {
             continue;
         }
         if (!stream->headers_initialized) {
@@ -855,12 +859,13 @@ static int janus_h2_async_stream_apply_headers(janus_h2_async_stream_t *stream,
             stream->trailers_initialized = true;
             target = &stream->trailers;
         }
-        if (janus_http_headers_add(target, decoded[index].name, decoded[index].name_len,
-                                   decoded[index].value, decoded[index].value_len) != 0) {
-            return -ENOMEM;
+        result = janus_http_headers_add(target, field->name, field->name_len, field->value,
+                                        field->value_len);
+        if (result != 0) {
+            return result;
         }
     }
-    if (has_status) {
+    if (status_seen) {
         stream->status = status;
         stream->headers_done = true;
     } else {

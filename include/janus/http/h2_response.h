@@ -36,6 +36,8 @@ void janus_h2_response_destroy(janus_h2_response_t *response);
 void janus_h2_response_set_windows(janus_h2_response_t *response, int64_t *connection_window,
                                    int64_t *stream_window);
 int janus_h2_response_flush(janus_h2_response_t *response, janus_error_t *error);
+bool janus_h2_header_fields_valid(const janus_h2_header_field_t *fields, size_t count);
+int janus_h2_response_status_parse(const janus_h2_header_field_t *field, int *status);
 int janus_h2_response_send_headers(janus_h2_response_t *response, int status,
                                    const janus_h2_header_field_t *fields, size_t count,
                                    bool end_stream, janus_error_t *error);

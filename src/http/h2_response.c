@@ -32,7 +32,7 @@ static int janus_h2_response_append_frame(janus_buffer_t *output, uint8_t type, 
     return result;
 }
 
-static bool janus_h2_response_fields_valid(const janus_h2_header_field_t *fields, size_t count) {
+bool janus_h2_header_fields_valid(const janus_h2_header_field_t *fields, size_t count) {
     size_t index;
 
     for (index = 0; index < count; index++) {
@@ -62,6 +62,30 @@ static bool janus_h2_response_fields_valid(const janus_h2_header_field_t *fields
         }
     }
     return true;
+}
+
+int janus_h2_response_status_parse(const janus_h2_header_field_t *field, int *status) {
+    int parsed = 0;
+    size_t index;
+
+    if (field == NULL || status == NULL || field->name_len != 7 ||
+        memcmp(field->name, ":status", 7) != 0 || field->value_len != 3) {
+        return -EINVAL;
+    }
+    for (index = 0; index < field->value_len; index++) {
+        if (field->value[index] < '0' || field->value[index] > '9') {
+            return -EINVAL;
+        }
+        parsed = parsed * 10 + (field->value[index] - '0');
+    }
+    if (parsed < 100 || parsed > 599 || parsed == 101) {
+        return -EINVAL;
+    }
+    if (parsed < 200 && parsed != 100 && parsed != 103) {
+        return -EINVAL;
+    }
+    *status = parsed;
+    return 0;
 }
 
 static int janus_h2_response_send_header_block(janus_h2_response_t *response,
@@ -208,7 +232,7 @@ int janus_h2_response_send_headers(janus_h2_response_t *response, int status,
 
     if (response == NULL || response->ended || response->headers_sent || status < 100 ||
         status > 999 || (count != 0 && fields == NULL) ||
-        !janus_h2_response_fields_valid(fields, count)) {
+        !janus_h2_header_fields_valid(fields, count)) {
         JANUS_ERROR_SET(error, -EINVAL, "invalid HTTP/2 response headers");
         return -EINVAL;
     }
@@ -280,7 +304,7 @@ int janus_h2_response_end(janus_h2_response_t *response, const janus_h2_header_f
     int result;
 
     if (response == NULL || !response->headers_sent || response->ended ||
-        (count != 0 && trailers == NULL) || !janus_h2_response_fields_valid(trailers, count)) {
+        (count != 0 && trailers == NULL) || !janus_h2_header_fields_valid(trailers, count)) {
         JANUS_ERROR_SET(error, -EINVAL, "invalid HTTP/2 response trailers");
         return -EINVAL;
     }
