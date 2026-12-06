@@ -48,6 +48,7 @@ struct janus_h2_async_stream {
     int64_t send_window;
     int64_t recv_window;
     int status;
+    unsigned int interim_responses;
     janus_http_headers_t headers;
     janus_http_headers_t trailers;
     bool headers_initialized;
@@ -55,6 +56,8 @@ struct janus_h2_async_stream {
     bool headers_done;
     bool trailers_done;
     bool body_done;
+    bool bodyless;
+    bool head_request;
     bool failed;
     bool retryable;
     bool end_stream_received;
@@ -833,6 +836,10 @@ static int janus_h2_async_stream_apply_headers(janus_h2_async_stream_t *stream,
         return -EINVAL;
     }
     if (status_seen && status < 200) {
+        if (stream->interim_responses >= 8u) {
+            return -E2BIG;
+        }
+        stream->interim_responses++;
         return end_stream ? -EINVAL : 0;
     }
     if (!stream->headers_done && !status_seen) {
@@ -867,6 +874,7 @@ static int janus_h2_async_stream_apply_headers(janus_h2_async_stream_t *stream,
     }
     if (status_seen) {
         stream->status = status;
+        stream->bodyless = stream->head_request || status == 204 || status == 304;
         stream->headers_done = true;
     } else {
         stream->trailers_done = true;
@@ -1078,6 +1086,9 @@ static int janus_h2_async_session_handle_frame(janus_h2_async_session_t *session
             }
             stream = janus_h2_async_find_stream(session, header->stream_id);
             if (stream != NULL && !stream->failed && stream->headers_done) {
+                if (stream->bodyless && data_len != 0) {
+                    return -EINVAL;
+                }
                 if (size > stream->recv_window) {
                     return -ERANGE;
                 }
@@ -1437,6 +1448,7 @@ int janus_h2_async_session_start_stream(janus_h2_async_session_t *session,
     stream->stream_id = session->next_stream_id;
     stream->body = body;
     stream->body_length = body_length;
+    stream->head_request = request->method == JANUS_HTTP_METHOD_HEAD;
     stream->request_trailers = trailers;
     stream->send_window = (int64_t)session->peer_settings.initial_window_size;
     stream->recv_window = JANUS_H2_ASYNC_INITIAL_STREAM_WINDOW;

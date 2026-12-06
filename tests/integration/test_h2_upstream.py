@@ -16,7 +16,8 @@ except ImportError:  # pragma: no cover - dependency is optional for local runs
 class H2Upstream:
     """Minimal h2c server used to observe Janus' upstream HTTP/2 client."""
 
-    def __init__(self):
+    def __init__(self, interim_responses=0):
+        self.interim_responses = interim_responses
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(("127.0.0.1", 0))
@@ -85,6 +86,8 @@ class H2Upstream:
                     elif isinstance(event, StreamEnded):
                         body = bytes(bodies.get(event.stream_id, b""))
                         payload = str(len(body)).encode() if body else b"h2-upstream"
+                        for _ in range(self.interim_responses):
+                            connection.send_headers(event.stream_id, [(":status", "103")])
                         connection.send_headers(
                             event.stream_id,
                             [(":status", "200"), ("content-type", "text/plain")],
@@ -354,6 +357,37 @@ class H2UpstreamTests(unittest.TestCase):
                     sock.close()
         finally:
             closer.close()
+            upstream.close()
+
+    def test_h2c_upstream_rejects_excessive_interim(self):
+        upstream = H2Upstream(interim_responses=9).start()
+        port = free_port()
+        config = (
+            f":{port} {{\n"
+            f"    reverse_proxy h2c://127.0.0.1:{upstream.port}\n"
+            f"}}\n"
+        )
+        try:
+            with Janus(config, [port]):
+                sock, connection = h2_client_connection(port)
+                try:
+                    connection.send_headers(
+                        1,
+                        [
+                            (":method", "GET"),
+                            (":scheme", "http"),
+                            (":authority", f"127.0.0.1:{port}"),
+                            (":path", "/"),
+                        ],
+                        end_stream=True,
+                    )
+                    sock.sendall(connection.data_to_send())
+                    ended, status, body = read_h2_response(sock, connection)
+                    self.assertTrue(ended)
+                    self.assertEqual(status, 502)
+                finally:
+                    sock.close()
+        finally:
             upstream.close()
 
     def test_h2c_upstream_failover(self):

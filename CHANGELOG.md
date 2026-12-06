@@ -14,7 +14,8 @@ pre-1.0 convention that breaking changes bump the minor version.
 - RFC 9110 field-value validation rejects leading/trailing SP/HTAB and invalid
   control bytes on HTTP/1.1, HTTP/2 and trailers.
 - HTTP/2 upstream responses now reject duplicate/out-of-order pseudo-headers,
-  connection-specific headers, invalid status codes and malformed trailers.
+  connection-specific headers, invalid status codes, malformed trailers,
+  excessive interim responses and DATA on bodyless responses.
 - Upstream response header count is bounded independently of header bytes.
 - HTTP/2 trailers from clients are accepted and validated without treating
   them as a protocol error.
