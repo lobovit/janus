@@ -17,6 +17,7 @@ int test_metrics_render(void) {
     janus_metrics_record_connection(false);
     janus_metrics_record_io(10, 20);
     janus_metrics_record_upstream_error();
+    janus_metrics_record_upstream_protocol_error();
 
     JT_ASSERT_EQ_I64(janus_buffer_init(&output, 512), 0);
     JT_ASSERT_EQ_I64(janus_metrics_render(&output), 0);
@@ -28,6 +29,7 @@ int test_metrics_render(void) {
     JT_ASSERT(strstr(data, "janus_metrics_requests_5xx") != NULL);
     JT_ASSERT(strstr(data, "janus_metrics_connections_total") != NULL);
     JT_ASSERT(strstr(data, "janus_metrics_upstream_errors") != NULL);
+    JT_ASSERT(strstr(data, "janus_metrics_upstream_protocol_errors") != NULL);
     janus_buffer_free(&output);
     return 0;
 }

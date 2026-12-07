@@ -227,8 +227,14 @@ class ProxyEdgeTests(unittest.TestCase):
 
         with _RawUpstream(responder) as upstream:
             port = free_port()
-            config = f":{port} {{\n    reverse_proxy 127.0.0.1:{upstream.server_address[1]}\n}}\n"
-            with Janus(config, [port]):
+            admin_port = free_port()
+            config = (
+                "{\n"
+                f"    admin 127.0.0.1:{admin_port}\n"
+                "}\n"
+                f":{port} {{\n    reverse_proxy 127.0.0.1:{upstream.server_address[1]}\n}}\n"
+            )
+            with Janus(config, [port, admin_port]):
                 expectations = {
                     "/early": 200,
                     "/100": 502,
@@ -248,6 +254,19 @@ class ProxyEdgeTests(unittest.TestCase):
                             response.read()
                         finally:
                             connection.close()
+                metrics = http.client.HTTPConnection("127.0.0.1", admin_port, timeout=5)
+                try:
+                    metrics.request("GET", "/metrics")
+                    response = metrics.getresponse()
+                    self.assertEqual(response.status, 200)
+                    body = response.read().decode("ascii")
+                finally:
+                    metrics.close()
+                protocol_errors = 0
+                for line in body.splitlines():
+                    if line.startswith("janus_metrics_upstream_protocol_errors "):
+                        protocol_errors = int(line.split()[1])
+                self.assertGreater(protocol_errors, 0)
 
     def test_forwarded_headers(self):
         def responder(sock, index, method, headers, body):

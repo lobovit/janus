@@ -12,6 +12,7 @@
 #include "janus/http/method.h"
 #include "janus/platform/io.h"
 #include "janus/platform/net.h"
+#include "janus/server/metrics.h"
 #if defined(JANUS_TLS)
 #include "janus/platform/tls.h"
 #endif
@@ -914,6 +915,7 @@ static int janus_h2_async_session_decode_headers(janus_h2_async_session_t *sessi
     }
     result = janus_h2_async_stream_apply_headers(stream, decoded, count, end_stream);
     if (result != 0) {
+        janus_metrics_record_upstream_protocol_error();
         JANUS_ERROR_SET(error, result, "invalid HTTP/2 async response headers");
     }
     return result;

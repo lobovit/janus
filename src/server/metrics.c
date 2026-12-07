@@ -28,6 +28,7 @@ static atomic_uint_fast64_t janus_metrics_connections_total;
 static atomic_uint_fast64_t janus_metrics_bytes_read;
 static atomic_uint_fast64_t janus_metrics_bytes_written;
 static atomic_uint_fast64_t janus_metrics_upstream_errors;
+static atomic_uint_fast64_t janus_metrics_upstream_protocol_errors;
 
 void janus_metrics_record_request(int status) {
     atomic_fetch_add_explicit(&janus_metrics_requests_total, 1u, memory_order_relaxed);
@@ -58,6 +59,10 @@ void janus_metrics_record_io(uint64_t bytes_read, uint64_t bytes_written) {
 
 void janus_metrics_record_upstream_error(void) {
     atomic_fetch_add_explicit(&janus_metrics_upstream_errors, 1u, memory_order_relaxed);
+}
+
+void janus_metrics_record_upstream_protocol_error(void) {
+    atomic_fetch_add_explicit(&janus_metrics_upstream_protocol_errors, 1u, memory_order_relaxed);
 }
 
 static void janus_metrics_upstream_acquire(void) {
@@ -188,6 +193,7 @@ int janus_metrics_render(janus_buffer_t *output) {
     JANUS_METRIC(janus_metrics_bytes_read);
     JANUS_METRIC(janus_metrics_bytes_written);
     JANUS_METRIC(janus_metrics_upstream_errors);
+    JANUS_METRIC(janus_metrics_upstream_protocol_errors);
 #undef JANUS_METRIC
     return janus_metrics_render_upstreams(output);
 }

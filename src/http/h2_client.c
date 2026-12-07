@@ -7,6 +7,7 @@
 #include "janus/http/h2.h"
 #include "janus/http/h2_response.h"
 #include "janus/http/method.h"
+#include "janus/server/metrics.h"
 
 #define JANUS_H2_CLIENT_MAX_WINDOW 0x7fffffffu
 
@@ -636,6 +637,7 @@ int janus_h2_client_request(janus_io_t *io, const janus_http_request_t *request,
                     janus_h2_client_apply_headers(decoded, count, response, &headers_done,
                                                   &interim_responses, pending_end_stream, &done);
                 if (result != 0) {
+                    janus_metrics_record_upstream_protocol_error();
                     JANUS_ERROR_SET(error, result, "invalid HTTP/2 upstream headers");
                     break;
                 }
@@ -676,6 +678,7 @@ int janus_h2_client_request(janus_io_t *io, const janus_http_request_t *request,
                     janus_h2_client_apply_headers(decoded, count, response, &headers_done,
                                                   &interim_responses, pending_end_stream, &done);
                 if (result != 0) {
+                    janus_metrics_record_upstream_protocol_error();
                     JANUS_ERROR_SET(error, result, "invalid HTTP/2 upstream headers");
                     break;
                 }

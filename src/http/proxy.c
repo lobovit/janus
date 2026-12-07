@@ -783,6 +783,9 @@ static int janus_proxy_read_headers(janus_io_t *io, janus_buffer_t *input, janus
         if (header_end != SIZE_MAX) {
             int result = janus_proxy_parse_headers(pool, data, header_end, meta, error);
             if (result != 0) {
+                if (result == -EIO) {
+                    janus_metrics_record_upstream_protocol_error();
+                }
                 return result;
             }
             janus_buffer_consume(input, header_end + 4u);
@@ -2802,6 +2805,9 @@ static int janus_proxy_async_h1_step(janus_proxy_async_t *async, bool readable, 
                 janus_proxy_parse_headers(async->pool, janus_buffer_const_data(&async->incoming),
                                           header_end, &async->meta, error);
             if (result != 0) {
+                if (result == -EIO) {
+                    janus_metrics_record_upstream_protocol_error();
+                }
                 async->state = JANUS_PROXY_ASYNC_ERROR;
                 return result;
             }

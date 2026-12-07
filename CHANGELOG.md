@@ -17,6 +17,8 @@ pre-1.0 convention that breaking changes bump the minor version.
   connection-specific headers, invalid status codes, malformed trailers,
   excessive interim responses and DATA on bodyless responses.
 - Upstream response header count is bounded independently of header bytes.
+- Upstream protocol rejections are exposed through
+  `janus_metrics_upstream_protocol_errors`.
 - HTTP/2 trailers from clients are accepted and validated without treating
   them as a protocol error.
 
