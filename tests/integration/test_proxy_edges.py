@@ -1,6 +1,7 @@
 import http.client
 import socketserver
 import threading
+import time
 import unittest
 
 from janus_harness import Janus, free_port
@@ -185,6 +186,41 @@ class ProxyEdgeTests(unittest.TestCase):
                 finally:
                     connection.close()
                 self.assertEqual(upstream.connection_count, 1)
+
+    def test_retry_delay_is_applied_before_retry(self):
+        ok_response = (
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+        )
+
+        def responder(sock, index, method, headers, body):
+            if index == 0:
+                _close(sock)
+            else:
+                _write(sock, ok_response)
+
+        with _RawUpstream(responder) as upstream:
+            port = free_port()
+            config = (
+                f":{port} {{\n"
+                f"    reverse_proxy 127.0.0.1:{upstream.server_address[1]} {{\n"
+                "        lb_retries 1\n"
+                "        lb_retry_delay_ms 200\n"
+                "        lb_retry_backoff on\n"
+                "    }\n"
+                "}\n"
+            )
+            with Janus(config, [port]):
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    start = time.monotonic()
+                    connection.request("GET", "/get")
+                    response = connection.getresponse()
+                    elapsed = time.monotonic() - start
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.read(), b"ok")
+                finally:
+                    connection.close()
+                self.assertGreaterEqual(elapsed, 0.15)
 
     def test_upstream_strict_status_and_field_validation(self):
         paths = iter(["/early", "/100", "/101", "/102", "/nul", "/control", "/many"])

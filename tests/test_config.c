@@ -42,6 +42,7 @@ int test_config_valid(void) {
                                "\"tls_server_name\":\"example.com\"},"
                                "{\"address\":\"127.0.0.1:9002\",\"h2c\":true}],"
                                "\"lb_policy\":\"least_conn\",\"retries\":2,"
+                               "\"retry_delay_ms\":250,\"retry_backoff\":true,"
                                "\"health_uri\":\"/health\",\"health_interval_ms\":5000,"
                                "\"health_timeout_ms\":1000}]"
                                "}]"
@@ -133,6 +134,8 @@ int test_config_valid(void) {
     JT_ASSERT(handler->as.reverse_proxy.upstreams[1].h2c);
     JT_ASSERT(!handler->as.reverse_proxy.upstreams[1].tls);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.retries, 2);
+    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.retry_delay_ms, 250);
+    JT_ASSERT(handler->as.reverse_proxy.retry_backoff);
     JT_ASSERT_STR_EQ(handler->as.reverse_proxy.health_uri, "/health");
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.health_interval_ms, 5000);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.health_timeout_ms, 1000);

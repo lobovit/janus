@@ -69,6 +69,8 @@ typedef struct janus_reverse_proxy_config {
     size_t upstream_count;
     janus_lb_policy_t lb_policy;
     uint32_t retries;
+    uint32_t retry_delay_ms;
+    bool retry_backoff;
     const char *health_uri;
     size_t health_uri_len;
     uint32_t health_interval_ms;

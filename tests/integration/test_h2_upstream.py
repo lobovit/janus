@@ -396,13 +396,18 @@ class H2UpstreamTests(unittest.TestCase):
         port = free_port()
         config = (
             f":{port} {{\n"
-            f"    reverse_proxy h2c://127.0.0.1:{dead_port} h2c://127.0.0.1:{upstream.port}\n"
+            f"    reverse_proxy h2c://127.0.0.1:{dead_port} h2c://127.0.0.1:{upstream.port} {{\n"
+            "        lb_retries 1\n"
+            "        lb_retry_delay_ms 200\n"
+            "        lb_retry_backoff on\n"
+            "    }\n"
             f"}}\n"
         )
         try:
             with Janus(config, [port]):
                 sock, connection = h2_client_connection(port)
                 try:
+                    start = time.monotonic()
                     connection.send_headers(
                         1,
                         [
@@ -415,9 +420,11 @@ class H2UpstreamTests(unittest.TestCase):
                     )
                     sock.sendall(connection.data_to_send())
                     ended, status, body = read_h2_response(sock, connection)
+                    elapsed = time.monotonic() - start
                     self.assertTrue(ended)
                     self.assertEqual(status, 200)
                     self.assertEqual(body, b"h2-upstream")
+                    self.assertGreaterEqual(elapsed, 0.15)
                 finally:
                     sock.close()
         finally:

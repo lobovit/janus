@@ -33,6 +33,8 @@ int janus_h2_dispatch_frame(void *user, const janus_h2_frame_header_t *header,
                             janus_error_t *error);
 int janus_h2_dispatch_flush(janus_h2_dispatch_t *dispatch, janus_buffer_t *output,
                             janus_error_t *error);
+int janus_h2_dispatch_tick(janus_h2_dispatch_t *dispatch, janus_buffer_t *output,
+                           janus_error_t *error);
 void janus_h2_dispatch_reset(void *user, uint32_t stream_id);
 
 typedef struct janus_h2_dispatch_proxy_event {

@@ -36,8 +36,8 @@ static const char *const janus_route_keys[] = {"match", "handle"};
 static const char *const janus_match_keys[] = {"host", "path", "method"};
 static const char *const janus_respond_keys[] = {"handler", "body", "status", "status_code"};
 static const char *const janus_reverse_proxy_keys[] = {
-    "handler",    "upstreams",          "lb_policy",        "retries",
-    "health_uri", "health_interval_ms", "health_timeout_ms"};
+    "handler",       "upstreams",  "lb_policy",          "retries",          "retry_delay_ms",
+    "retry_backoff", "health_uri", "health_interval_ms", "health_timeout_ms"};
 static const char *const janus_upstream_keys[] = {"address",         "dial", "weight", "max_fails",
                                                   "fail_timeout_ms", "tls",  "h2c",    "tls_verify",
                                                   "tls_server_name"};
@@ -515,11 +515,15 @@ static int janus_config_parse_reverse_proxy(janus_pool_t *pool, const janus_json
     const janus_json_value_t *upstreams;
     const janus_json_value_t *lb_policy_value;
     const janus_json_value_t *retries_value;
+    const janus_json_value_t *retry_delay_value;
+    const janus_json_value_t *retry_backoff_value;
     const janus_json_value_t *health_interval_value;
     const janus_json_value_t *health_timeout_value;
     const char *health_uri = NULL;
     size_t health_uri_len = 0;
     int64_t retries = 0;
+    int64_t retry_delay_ms = 0;
+    bool retry_backoff = false;
     int64_t health_interval_ms = 10000;
     int64_t health_timeout_ms = 2000;
     size_t count;
@@ -578,6 +582,20 @@ static int janus_config_parse_reverse_proxy(janus_pool_t *pool, const janus_json
         return janus_config_fail(error, -EINVAL, "%s: retries out of range", path);
     }
 
+    retry_delay_value = janus_json_object_get_cstr(value, "retry_delay_ms");
+    if (retry_delay_value != NULL) {
+        if (!janus_json_get_int(retry_delay_value, &retry_delay_ms)) {
+            return janus_config_fail(error, -EINVAL, "%s: retry_delay_ms must be an integer", path);
+        }
+    }
+    if (retry_delay_ms < 0 || retry_delay_ms > 60000) {
+        return janus_config_fail(error, -EINVAL, "%s: retry_delay_ms out of range", path);
+    }
+    retry_backoff_value = janus_json_object_get_cstr(value, "retry_backoff");
+    if (retry_backoff_value != NULL && !janus_json_get_bool(retry_backoff_value, &retry_backoff)) {
+        return janus_config_fail(error, -EINVAL, "%s: retry_backoff must be a boolean", path);
+    }
+
     if (janus_config_get_string(value, "health_uri", path, false, &health_uri, &health_uri_len,
                                 error) != 0) {
         return -1;
@@ -619,6 +637,8 @@ static int janus_config_parse_reverse_proxy(janus_pool_t *pool, const janus_json
     out->type = JANUS_HANDLER_REVERSE_PROXY;
     out->as.reverse_proxy.lb_policy = policy;
     out->as.reverse_proxy.retries = (uint32_t)retries;
+    out->as.reverse_proxy.retry_delay_ms = (uint32_t)retry_delay_ms;
+    out->as.reverse_proxy.retry_backoff = retry_backoff;
     out->as.reverse_proxy.health_uri = health_uri;
     out->as.reverse_proxy.health_uri_len = health_uri_len;
     out->as.reverse_proxy.health_interval_ms = (uint32_t)health_interval_ms;

@@ -259,6 +259,11 @@ int janus_h2_serve_conn_step(janus_h2_serve_conn_t *conn, const janus_poll_entry
         conn->finished = true;
         return result;
     }
+    result = janus_h2_dispatch_tick(conn->dispatch, &conn->output, error);
+    if (result != 0) {
+        conn->finished = true;
+        return result;
+    }
     if (proxy_count == 0 && conn->idle_deadline.active &&
         janus_deadline_expired(&conn->idle_deadline)) {
         conn->finished = true;

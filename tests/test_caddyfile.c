@@ -53,6 +53,8 @@ int test_caddyfile_basic(void) {
         "    reverse_proxy 127.0.0.1:9000 https://127.0.0.1:9001 h2c://127.0.0.1:9002 {\n"
         "        lb_policy least_conn\n"
         "        lb_retries 2\n"
+        "        lb_retry_delay_ms 250\n"
+        "        lb_retry_backoff on\n"
         "        health_uri /healthz\n"
         "        health_interval_ms 5000\n"
         "        health_timeout_ms 1000\n"
@@ -112,6 +114,8 @@ int test_caddyfile_basic(void) {
     JT_ASSERT_EQ_I64(handler->as.reverse_proxy.lb_policy, JANUS_LB_LEAST_CONN);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.upstream_count, 3);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.retries, 2);
+    JT_ASSERT_EQ_U64(handler->as.reverse_proxy.retry_delay_ms, 250);
+    JT_ASSERT(handler->as.reverse_proxy.retry_backoff);
     JT_ASSERT_STR_EQ(handler->as.reverse_proxy.health_uri, "/healthz");
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.health_interval_ms, 5000);
     JT_ASSERT_EQ_U64(handler->as.reverse_proxy.health_timeout_ms, 1000);

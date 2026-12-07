@@ -547,11 +547,15 @@ size_t janus_http_conn_async_poll(janus_http_conn_async_t *conn, janus_poll_entr
     entries[0].want_write = janus_buffer_length(&conn->output) != 0;
     count = 1;
     if (conn->proxy != NULL && capacity > 1) {
-        entries[1] = (janus_poll_entry_t){0};
-        entries[1].fd = janus_proxy_async_fd(conn->proxy);
-        entries[1].want_read = janus_proxy_async_want_read(conn->proxy);
-        entries[1].want_write = janus_proxy_async_want_write(conn->proxy);
-        count = 2;
+        janus_socket_t proxy_fd = janus_proxy_async_fd(conn->proxy);
+
+        if (janus_net_is_valid(proxy_fd)) {
+            entries[1] = (janus_poll_entry_t){0};
+            entries[1].fd = proxy_fd;
+            entries[1].want_read = janus_proxy_async_want_read(conn->proxy);
+            entries[1].want_write = janus_proxy_async_want_write(conn->proxy);
+            count = 2;
+        }
     }
     return count;
 }

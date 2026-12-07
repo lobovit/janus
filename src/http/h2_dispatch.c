@@ -650,6 +650,30 @@ int janus_h2_dispatch_flush(janus_h2_dispatch_t *dispatch, janus_buffer_t *outpu
     return 0;
 }
 
+int janus_h2_dispatch_tick(janus_h2_dispatch_t *dispatch, janus_buffer_t *output,
+                           janus_error_t *error) {
+    size_t index;
+
+    if (dispatch == NULL || output == NULL) {
+        return -EINVAL;
+    }
+    for (index = 0; index < dispatch->stream_count; index++) {
+        janus_h2_dispatch_stream_t *stream = &dispatch->streams[index];
+        int result;
+
+        if (stream->async_proxy == NULL ||
+            janus_net_is_valid(janus_proxy_async_fd(stream->async_proxy))) {
+            continue;
+        }
+        result =
+            janus_h2_dispatch_proxy_step(dispatch, stream->stream_id, false, false, output, error);
+        if (result != 0) {
+            return result;
+        }
+    }
+    return 0;
+}
+
 void janus_h2_dispatch_reset(void *user, uint32_t stream_id) {
     janus_h2_dispatch_t *dispatch = (janus_h2_dispatch_t *)user;
     size_t index;
@@ -690,6 +714,7 @@ size_t janus_h2_dispatch_proxy_events(const janus_h2_dispatch_t *dispatch,
     for (index = 0; index < dispatch->stream_count; index++) {
         const janus_h2_dispatch_stream_t *stream = &dispatch->streams[index];
         void *session;
+        janus_socket_t fd;
         size_t emitted;
         bool duplicate = false;
 
@@ -708,11 +733,15 @@ size_t janus_h2_dispatch_proxy_events(const janus_h2_dispatch_t *dispatch,
                 continue;
             }
         }
+        fd = janus_proxy_async_fd(stream->async_proxy);
+        if (!janus_net_is_valid(fd)) {
+            continue;
+        }
         if (count >= capacity) {
             break;
         }
         events[count].stream_id = stream->stream_id;
-        events[count].fd = janus_proxy_async_fd(stream->async_proxy);
+        events[count].fd = fd;
         events[count].want_read = janus_proxy_async_want_read(stream->async_proxy);
         events[count].want_write = janus_proxy_async_want_write(stream->async_proxy);
         events[count].session = session;

@@ -472,10 +472,14 @@ static int janus_caddy_parse_reverse_proxy(janus_caddy_parser_t *parser, bool *f
     janus_caddy_token_t token;
     char policy[32] = "round_robin";
     char retries[16] = "0";
+    char retry_delay_ms[16] = "0";
+    char retry_backoff[8] = "off";
     char health_uri[2048] = "";
     char health_interval_ms[16] = "10000";
     char health_timeout_ms[16] = "2000";
     size_t retries_len = 1;
+    size_t retry_delay_len = 1;
+    size_t retry_backoff_len = 3;
     size_t health_uri_len = 0;
     size_t health_interval_len = 5;
     size_t health_timeout_len = 4;
@@ -602,6 +606,22 @@ static int janus_caddy_parse_reverse_proxy(janus_caddy_parser_t *parser, bool *f
                                            &retries_len) != 0) {
                     return -1;
                 }
+            } else if (key.length == 17 && memcmp(key.text, "lb_retry_delay_ms", 17) == 0) {
+                if (janus_caddy_read_value(parser, &value, true) != 1) {
+                    return -1;
+                }
+                if (janus_caddy_copy_token(parser, &value, retry_delay_ms, sizeof(retry_delay_ms),
+                                           &retry_delay_len) != 0) {
+                    return -1;
+                }
+            } else if (key.length == 16 && memcmp(key.text, "lb_retry_backoff", 16) == 0) {
+                if (janus_caddy_read_value(parser, &value, true) != 1) {
+                    return -1;
+                }
+                if (janus_caddy_copy_token(parser, &value, retry_backoff, sizeof(retry_backoff),
+                                           &retry_backoff_len) != 0) {
+                    return -1;
+                }
             } else if (key.length == 10 && memcmp(key.text, "health_uri", 10) == 0) {
                 if (janus_caddy_read_value(parser, &value, true) != 1) {
                     return -1;
@@ -645,8 +665,32 @@ static int janus_caddy_parse_reverse_proxy(janus_caddy_parser_t *parser, bool *f
     if (janus_caddy_append(parser, "],\"lb_policy\":", sizeof("],\"lb_policy\":") - 1u) != 0 ||
         janus_caddy_append_string(parser, policy, strlen(policy)) != 0 ||
         janus_caddy_append(parser, ",\"retries\":", sizeof(",\"retries\":") - 1u) != 0 ||
-        janus_caddy_append(parser, retries, retries_len) != 0) {
+        janus_caddy_append(parser, retries, retries_len) != 0 ||
+        janus_caddy_append(parser, ",\"retry_delay_ms\":", sizeof(",\"retry_delay_ms\":") - 1u) !=
+            0 ||
+        janus_caddy_append(parser, retry_delay_ms, retry_delay_len) != 0) {
         return -1;
+    }
+    {
+        bool backoff;
+
+        if (retry_backoff_len == 2 && memcmp(retry_backoff, "on", 2) == 0) {
+            backoff = true;
+        } else if (retry_backoff_len == 3 && memcmp(retry_backoff, "off", 3) == 0) {
+            backoff = false;
+        } else if (retry_backoff_len == 4 && memcmp(retry_backoff, "true", 4) == 0) {
+            backoff = true;
+        } else if (retry_backoff_len == 5 && memcmp(retry_backoff, "false", 5) == 0) {
+            backoff = false;
+        } else {
+            return janus_caddy_fail(parser, parser->line, parser->column,
+                                    "lb_retry_backoff must be on or off");
+        }
+        if (janus_caddy_append(parser, ",\"retry_backoff\":", sizeof(",\"retry_backoff\":") - 1u) !=
+                0 ||
+            janus_caddy_append(parser, backoff ? "true" : "false", backoff ? 4u : 5u) != 0) {
+            return -1;
+        }
     }
     if (has_health_uri) {
         if (janus_caddy_append(parser, ",\"health_uri\":", sizeof(",\"health_uri\":") - 1u) != 0 ||

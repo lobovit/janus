@@ -47,6 +47,9 @@ static janus_proxy_runtime_t janus_proxy_runtime = {
     JANUS_DEFAULT_MAX_UPSTREAM_HEADER_COUNT,
 };
 
+static uint32_t janus_proxy_retry_delay_ms(const janus_reverse_proxy_config_t *config,
+                                           size_t retry_index);
+
 static atomic_uint janus_proxy_round_robin;
 static atomic_flag janus_proxy_lock = ATOMIC_FLAG_INIT;
 
@@ -1728,6 +1731,13 @@ static int janus_http_proxy_request_impl(const janus_reverse_proxy_config_t *con
         bool from_pool = false;
         size_t attempt_start = (start_index + (size_t)attempt) % config->upstream_count;
 
+        if (attempt > 0) {
+            uint32_t delay_ms = janus_proxy_retry_delay_ms(config, (size_t)attempt - 1u);
+
+            if (delay_ms != 0) {
+                janus_thread_sleep_ms(delay_ms);
+            }
+        }
         janus_buffer_clear(&outgoing);
         janus_buffer_clear(&input);
         upstream = NULL;
@@ -1944,10 +1954,12 @@ typedef enum janus_proxy_async_state {
     JANUS_PROXY_ASYNC_HEADERS,
     JANUS_PROXY_ASYNC_BODY,
     JANUS_PROXY_ASYNC_BODY_DONE,
+    JANUS_PROXY_ASYNC_RETRY_WAIT,
     JANUS_PROXY_ASYNC_ERROR,
 } janus_proxy_async_state_t;
 
 #define JANUS_PROXY_ASYNC_BODY_BUFFER (64u * 1024u)
+#define JANUS_PROXY_MAX_RETRY_DELAY_MS 60000u
 
 struct janus_proxy_async {
     const janus_reverse_proxy_config_t *config;
@@ -1980,6 +1992,7 @@ struct janus_proxy_async {
     bool request_body_sent;
     bool response_headers_ready;
     bool retryable_error;
+    uint64_t retry_at_ns;
     size_t attempt;
     size_t start_index;
     size_t max_attempts;
@@ -2421,7 +2434,7 @@ static void janus_proxy_async_release_connection(janus_proxy_async_t *async) {
     async->fd = JANUS_INVALID_SOCKET;
 }
 
-static int janus_proxy_async_restart(janus_proxy_async_t *async, janus_error_t *error) {
+static void janus_proxy_async_prepare_retry(janus_proxy_async_t *async) {
     janus_proxy_async_release_connection(async);
     if (async->decoder_initialized) {
         janus_http_body_decoder_destroy(&async->decoder);
@@ -2441,9 +2454,37 @@ static int janus_proxy_async_restart(janus_proxy_async_t *async, janus_error_t *
     async->request_body_sent = false;
     async->response_headers_ready = false;
     async->retryable_error = false;
+    async->retry_at_ns = 0;
     async->h2_generation = 0;
     async->attempt++;
-    return janus_proxy_async_start_attempt(async, error);
+}
+
+static uint32_t janus_proxy_retry_delay_ms(const janus_reverse_proxy_config_t *config,
+                                           size_t retry_index) {
+    uint32_t delay = config->retry_delay_ms;
+
+    if (delay == 0 || !config->retry_backoff) {
+        return delay;
+    }
+    for (size_t index = 0; index < retry_index; index++) {
+        if (delay >= JANUS_PROXY_MAX_RETRY_DELAY_MS / 2u) {
+            return JANUS_PROXY_MAX_RETRY_DELAY_MS;
+        }
+        delay *= 2u;
+    }
+    return delay;
+}
+
+static int janus_proxy_async_schedule_retry(janus_proxy_async_t *async, janus_error_t *error) {
+    uint32_t delay_ms = janus_proxy_retry_delay_ms(async->config, async->attempt);
+
+    janus_proxy_async_prepare_retry(async);
+    if (delay_ms == 0) {
+        return janus_proxy_async_start_attempt(async, error);
+    }
+    async->state = JANUS_PROXY_ASYNC_RETRY_WAIT;
+    async->retry_at_ns = janus_monotonic_ns() + ((uint64_t)delay_ms * 1000000ULL);
+    return 0;
 }
 
 janus_proxy_async_t *janus_proxy_async_create(const janus_reverse_proxy_config_t *config,
@@ -2852,6 +2893,17 @@ int janus_proxy_async_step(janus_proxy_async_t *async, bool readable, bool writa
         JANUS_ERROR_SET(error, -EINVAL, "invalid async proxy");
         return -EINVAL;
     }
+    if (async->state == JANUS_PROXY_ASYNC_RETRY_WAIT) {
+        if (janus_monotonic_ns() < async->retry_at_ns) {
+            return 0;
+        }
+        async->state = JANUS_PROXY_ASYNC_ERROR;
+        result = janus_proxy_async_start_attempt(async, error);
+        if (result == 0) {
+            janus_error_clear(error);
+        }
+        return result;
+    }
     if (async->is_h2) {
         result = janus_proxy_async_h2_step(async, readable, writable, error);
     } else {
@@ -2861,7 +2913,7 @@ int janus_proxy_async_step(janus_proxy_async_t *async, bool readable, bool writa
         janus_error_t retry_error;
 
         janus_error_clear(&retry_error);
-        if (janus_proxy_async_restart(async, &retry_error) == 0) {
+        if (janus_proxy_async_schedule_retry(async, &retry_error) == 0) {
             janus_error_clear(error);
             return 0;
         }

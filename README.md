@@ -122,6 +122,8 @@ Both adapters produce the same validated internal model.
     reverse_proxy 127.0.0.1:9000 https://127.0.0.1:9001 h2c://127.0.0.1:9002 {
         lb_policy round_robin
         lb_retries 2
+        lb_retry_delay_ms 200
+        lb_retry_backoff on
         health_uri /healthz
         health_interval_ms 10000
         health_timeout_ms 2000
@@ -136,7 +138,9 @@ Both adapters produce the same validated internal model.
 
 `https://host:port` enables upstream TLS with verification. `h2c://host:port`
 enables an explicit HTTP/2 cleartext upstream. JSON upstreams can use `"tls"`,
-`"tls_verify"`, `"tls_server_name"` and `"h2c"`.
+`"tls_verify"`, `"tls_server_name"` and `"h2c"`. Retries can be delayed with
+`lb_retry_delay_ms`; `lb_retry_backoff on` doubles the delay per retry up to
+60 seconds. The wait is non-blocking.
 
 Listener mTLS uses `tls_client_auth` with `none`, `request`, `require`,
 `optional_no_ca`, `request_any`, `require_any`, `verify_if_given` or

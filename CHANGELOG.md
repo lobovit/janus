@@ -9,6 +9,8 @@ pre-1.0 convention that breaking changes bump the minor version.
 
 ### Added
 
+- Configurable upstream retry delay and optional exponential backoff, applied
+  without blocking the worker event loop.
 - Strict Edge MVP: upstream 103 interim responses are accepted and discarded,
   unsupported/invalid 1xx and status reason phrases are rejected.
 - RFC 9110 field-value validation rejects leading/trailing SP/HTAB and invalid
