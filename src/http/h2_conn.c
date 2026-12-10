@@ -74,11 +74,16 @@ void janus_h2_connection_set_reset_handler(janus_h2_connection_t *connection,
 }
 
 void janus_h2_connection_destroy(janus_h2_connection_t *connection) {
+    size_t index;
+
     if (connection == NULL) {
         return;
     }
     janus_buffer_free(&connection->input);
-    free(connection->streams);
+    for (index = 0; index < connection->stream_count; index++) {
+        free(connection->streams[index]);
+    }
+    free((void *)connection->streams);
     memset(connection, 0, sizeof(*connection));
 }
 
@@ -97,23 +102,59 @@ static janus_h2_stream_t *janus_h2_connection_find_stream(janus_h2_connection_t 
     size_t index;
 
     for (index = 0; index < connection->stream_count; index++) {
-        if (connection->streams[index].stream_id == stream_id) {
-            return &connection->streams[index];
+        if (connection->streams[index]->stream_id == stream_id) {
+            return connection->streams[index];
         }
     }
     return NULL;
 }
 
+static size_t janus_h2_connection_find_stream_index(const janus_h2_connection_t *connection,
+                                                    uint32_t stream_id) {
+    size_t index;
+
+    for (index = 0; index < connection->stream_count; index++) {
+        if (connection->streams[index]->stream_id == stream_id) {
+            return index;
+        }
+    }
+    return SIZE_MAX;
+}
+
 static void janus_h2_connection_remove_stream(janus_h2_connection_t *connection, size_t index) {
+    janus_h2_stream_t *stream = connection->streams[index];
+
     connection->stream_count--;
     if (index != connection->stream_count) {
         connection->streams[index] = connection->streams[connection->stream_count];
+    }
+    connection->streams[connection->stream_count] = NULL;
+    free(stream);
+}
+
+static void janus_h2_stream_mark_remote_closed(janus_h2_stream_t *stream) {
+    stream->remote_closed = true;
+    stream->state =
+        stream->local_closed ? JANUS_H2_STREAM_CLOSED : JANUS_H2_STREAM_HALF_CLOSED_REMOTE;
+}
+
+static void janus_h2_connection_remove_if_closed(janus_h2_connection_t *connection,
+                                                 uint32_t stream_id) {
+    size_t index = janus_h2_connection_find_stream_index(connection, stream_id);
+
+    if (index != SIZE_MAX) {
+        janus_h2_stream_t *stream = connection->streams[index];
+
+        if (stream->local_closed && stream->remote_closed) {
+            janus_h2_connection_remove_stream(connection, index);
+        }
     }
 }
 
 static int janus_h2_connection_add_stream(janus_h2_connection_t *connection, uint32_t stream_id,
                                           janus_error_t *error) {
-    janus_h2_stream_t *streams;
+    janus_h2_stream_t **streams;
+    janus_h2_stream_t *stream;
     size_t capacity;
 
     if (connection->stream_count == connection->stream_capacity) {
@@ -123,8 +164,8 @@ static int janus_h2_connection_add_stream(janus_h2_connection_t *connection, uin
             JANUS_ERROR_SET(error, -E2BIG, "too many HTTP/2 streams");
             return -E2BIG;
         }
-        streams = (janus_h2_stream_t *)realloc(connection->streams,
-                                               capacity * sizeof(*connection->streams));
+        streams = (janus_h2_stream_t **)realloc((void *)connection->streams,
+                                                capacity * sizeof(*connection->streams));
         if (streams == NULL) {
             JANUS_ERROR_SET(error, -ENOMEM, "out of memory tracking HTTP/2 streams");
             return -ENOMEM;
@@ -132,13 +173,44 @@ static int janus_h2_connection_add_stream(janus_h2_connection_t *connection, uin
         connection->streams = streams;
         connection->stream_capacity = capacity;
     }
-    connection->streams[connection->stream_count].stream_id = stream_id;
-    connection->streams[connection->stream_count].state = JANUS_H2_STREAM_OPEN;
-    connection->streams[connection->stream_count].recv_window =
-        (int64_t)connection->local_settings.initial_window_size;
-    connection->streams[connection->stream_count].send_window =
-        (int64_t)connection->peer_settings.initial_window_size;
-    connection->stream_count++;
+    stream = (janus_h2_stream_t *)calloc(1, sizeof(*stream));
+    if (stream == NULL) {
+        JANUS_ERROR_SET(error, -ENOMEM, "out of memory creating HTTP/2 stream");
+        return -ENOMEM;
+    }
+    stream->stream_id = stream_id;
+    stream->state = JANUS_H2_STREAM_OPEN;
+    stream->recv_window = (int64_t)connection->local_settings.initial_window_size;
+    stream->send_window = (int64_t)connection->peer_settings.initial_window_size;
+    connection->streams[connection->stream_count++] = stream;
+    return 0;
+}
+
+int janus_h2_connection_stream_close_local(janus_h2_connection_t *connection, uint32_t stream_id,
+                                           bool *closed) {
+    janus_h2_stream_t *stream;
+
+    if (connection == NULL || closed == NULL || stream_id == 0) {
+        return -EINVAL;
+    }
+    *closed = false;
+    stream = janus_h2_connection_find_stream(connection, stream_id);
+    if (stream == NULL) {
+        *closed = true;
+        return 0;
+    }
+    stream->local_closed = true;
+    if (stream->remote_closed) {
+        size_t index = janus_h2_connection_find_stream_index(connection, stream_id);
+
+        stream->state = JANUS_H2_STREAM_CLOSED;
+        if (index != SIZE_MAX) {
+            janus_h2_connection_remove_stream(connection, index);
+        }
+        *closed = true;
+        return 0;
+    }
+    stream->state = JANUS_H2_STREAM_HALF_CLOSED_LOCAL;
     return 0;
 }
 
@@ -193,7 +265,7 @@ static int janus_h2_connection_handle_headers(janus_h2_connection_t *connection,
             return result;
         }
         connection->last_stream_id = header->stream_id;
-        stream = &connection->streams[connection->stream_count - 1u];
+        stream = connection->streams[connection->stream_count - 1u];
     } else if (stream->state == JANUS_H2_STREAM_HALF_CLOSED_REMOTE) {
         return janus_h2_connection_send_rst(output, header->stream_id, JANUS_H2_ERROR_STREAM_CLOSED,
                                             error);
@@ -214,13 +286,17 @@ static int janus_h2_connection_handle_headers(janus_h2_connection_t *connection,
         connection->continuation_bytes = 0;
     }
     if ((header->flags & JANUS_H2_FLAG_END_STREAM) != 0) {
-        stream->state = JANUS_H2_STREAM_HALF_CLOSED_REMOTE;
+        janus_h2_stream_mark_remote_closed(stream);
     }
     if (connection->stream_handler == NULL) {
         JANUS_ERROR_SET(error, -ENOTSUP, "HTTP/2 stream frames are not wired yet");
         return -ENOTSUP;
     }
-    return connection->stream_handler(connection->stream_user, header, payload, output, error);
+    result = connection->stream_handler(connection->stream_user, header, payload, output, error);
+    if (result == 0) {
+        janus_h2_connection_remove_if_closed(connection, header->stream_id);
+    }
+    return result;
 }
 
 static int janus_h2_connection_handle_data(janus_h2_connection_t *connection,
@@ -244,11 +320,11 @@ static int janus_h2_connection_handle_data(janus_h2_connection_t *connection,
                                             error);
     }
     if (size > stream->recv_window) {
-        size_t index = (size_t)(stream - connection->streams);
+        size_t index = janus_h2_connection_find_stream_index(connection, header->stream_id);
 
         result = janus_h2_connection_send_rst(output, header->stream_id,
                                               JANUS_H2_ERROR_FLOW_CONTROL_ERROR, error);
-        if (result == 0) {
+        if (result == 0 && index != SIZE_MAX) {
             janus_h2_connection_remove_stream(connection, index);
         }
         return result;
@@ -272,13 +348,21 @@ static int janus_h2_connection_handle_data(janus_h2_connection_t *connection,
         connection->recv_window += size;
     }
     if ((header->flags & JANUS_H2_FLAG_END_STREAM) != 0) {
-        stream->state = JANUS_H2_STREAM_HALF_CLOSED_REMOTE;
+        janus_h2_stream_mark_remote_closed(stream);
     }
     if (connection->stream_handler == NULL) {
         JANUS_ERROR_SET(error, -ENOTSUP, "HTTP/2 stream frames are not wired yet");
         return -ENOTSUP;
     }
-    return connection->stream_handler(connection->stream_user, header, payload, output, error);
+    {
+        int handler_result =
+            connection->stream_handler(connection->stream_user, header, payload, output, error);
+
+        if (handler_result == 0) {
+            janus_h2_connection_remove_if_closed(connection, header->stream_id);
+        }
+        return handler_result;
+    }
 }
 
 static int janus_h2_connection_handle_window_update(janus_h2_connection_t *connection,
@@ -307,11 +391,11 @@ static int janus_h2_connection_handle_window_update(janus_h2_connection_t *conne
         }
         next = stream->send_window + (int64_t)increment;
         if (next > (int64_t)JANUS_H2_MAX_FLOW_WINDOW) {
-            size_t index = (size_t)(stream - connection->streams);
+            size_t index = janus_h2_connection_find_stream_index(connection, header->stream_id);
             int result = janus_h2_connection_send_rst(output, header->stream_id,
                                                       JANUS_H2_ERROR_FLOW_CONTROL_ERROR, error);
 
-            if (result == 0) {
+            if (result == 0 && index != SIZE_MAX) {
                 janus_h2_connection_remove_stream(connection, index);
             }
             return result;
@@ -356,12 +440,10 @@ static int janus_h2_connection_handle_continuation(janus_h2_connection_t *connec
 static int janus_h2_connection_handle_rst_stream(janus_h2_connection_t *connection,
                                                  const janus_h2_frame_header_t *header,
                                                  janus_error_t *error) {
-    janus_h2_stream_t *stream = janus_h2_connection_find_stream(connection, header->stream_id);
+    size_t index = janus_h2_connection_find_stream_index(connection, header->stream_id);
 
     (void)error;
-    if (stream != NULL) {
-        size_t index = (size_t)(stream - connection->streams);
-
+    if (index != SIZE_MAX) {
         janus_h2_connection_remove_stream(connection, index);
     }
     if (connection->reset_handler != NULL) {
@@ -421,7 +503,7 @@ static int janus_h2_connection_handle_settings(janus_h2_connection_t *connection
 
             if (delta != 0) {
                 for (index = 0; index < connection->stream_count; index++) {
-                    int64_t next = connection->streams[index].send_window + delta;
+                    int64_t next = connection->streams[index]->send_window + delta;
 
                     if (next > (int64_t)JANUS_H2_MAX_FLOW_WINDOW) {
                         JANUS_ERROR_SET(error, -ERANGE,
@@ -430,7 +512,7 @@ static int janus_h2_connection_handle_settings(janus_h2_connection_t *connection
                     }
                 }
                 for (index = 0; index < connection->stream_count; index++) {
-                    connection->streams[index].send_window += delta;
+                    connection->streams[index]->send_window += delta;
                 }
             }
         }

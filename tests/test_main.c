@@ -92,6 +92,7 @@ int main(void) {
         {"h2: stream continuation", test_h2_connection_stream_continuation},
         {"h2: refused stream limit", test_h2_connection_refused_stream_limit},
         {"h2: flow control", test_h2_connection_flow_control},
+        {"h2: stream lifecycle", test_h2_connection_stream_lifecycle},
         {"h2: initial window update", test_h2_connection_initial_window_update},
         {"h2: request headers", test_h2_request_from_headers},
         {"h2: request header rejection", test_h2_request_rejects_invalid_headers},

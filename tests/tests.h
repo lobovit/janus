@@ -104,6 +104,7 @@ int test_h2_connection_goaway_on_error(void);
 int test_h2_connection_stream_continuation(void);
 int test_h2_connection_refused_stream_limit(void);
 int test_h2_connection_flow_control(void);
+int test_h2_connection_stream_lifecycle(void);
 int test_h2_connection_initial_window_update(void);
 int test_h2_request_from_headers(void);
 int test_h2_request_rejects_invalid_headers(void);

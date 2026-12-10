@@ -2,8 +2,8 @@
  * h2_dispatch.h - HTTP/2 request dispatch into the router and handlers.
  *
  * The dispatcher owns the per-connection HPACK contexts and per-stream request
- * state. It currently supports respond handlers; reverse_proxy returns 501
- * until the HTTP/2 proxy path is wired.
+ * state. It supports respond and reverse_proxy handlers and releases completed
+ * streams from both the dispatcher and the connection state.
  */
 #ifndef JANUS_HTTP_H2_DISPATCH_H
 #define JANUS_HTTP_H2_DISPATCH_H
@@ -35,6 +35,7 @@ int janus_h2_dispatch_flush(janus_h2_dispatch_t *dispatch, janus_buffer_t *outpu
                             janus_error_t *error);
 int janus_h2_dispatch_tick(janus_h2_dispatch_t *dispatch, janus_buffer_t *output,
                            janus_error_t *error);
+void janus_h2_dispatch_cleanup(janus_h2_dispatch_t *dispatch);
 void janus_h2_dispatch_reset(void *user, uint32_t stream_id);
 
 typedef struct janus_h2_dispatch_proxy_event {

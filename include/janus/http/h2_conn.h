@@ -1,8 +1,8 @@
 /*
- * h2_conn.h - HTTP/2 connection preface and control-frame state machine.
+ * h2_conn.h - HTTP/2 connection preface, control-frame and stream lifecycle.
  *
- * Stream frames are validated but not dispatched yet. ALPN/h2c and request
- * handling are wired only after this layer is connected to a listener.
+ * Validated stream frames are delivered to a per-connection handler. A stream
+ * is only removed after both the request and response sides have closed.
  */
 #ifndef JANUS_HTTP_H2_CONN_H
 #define JANUS_HTTP_H2_CONN_H
@@ -36,6 +36,8 @@ typedef struct janus_h2_stream {
     janus_h2_stream_state_t state;
     int64_t recv_window;
     int64_t send_window;
+    bool local_closed;
+    bool remote_closed;
 } janus_h2_stream_t;
 
 typedef int (*janus_h2_stream_handler_t)(void *user, const janus_h2_frame_header_t *header,
@@ -53,7 +55,7 @@ typedef struct janus_h2_connection {
     void *stream_user;
     janus_h2_reset_handler_t reset_handler;
     void *reset_user;
-    janus_h2_stream_t *streams;
+    janus_h2_stream_t **streams;
     size_t stream_count;
     size_t stream_capacity;
     uint32_t last_stream_id;
@@ -73,6 +75,18 @@ void janus_h2_connection_set_stream_handler(janus_h2_connection_t *connection,
                                             janus_h2_stream_handler_t handler, void *user);
 void janus_h2_connection_set_reset_handler(janus_h2_connection_t *connection,
                                            janus_h2_reset_handler_t handler, void *user);
+
+/**
+ * janus_h2_connection_stream_close_local - Mark the local side as finished.
+ * @closed: receives true when both sides are now closed and the stream was
+ * removed from the connection.
+ *
+ * A stream is only forgotten after the request and response sides are both
+ * closed. This keeps completed streams from counting against the peer's
+ * concurrent-stream limit while still rejecting frames for closed stream IDs.
+ */
+int janus_h2_connection_stream_close_local(janus_h2_connection_t *connection, uint32_t stream_id,
+                                           bool *closed);
 void janus_h2_connection_destroy(janus_h2_connection_t *connection);
 int janus_h2_connection_feed(janus_h2_connection_t *connection, const unsigned char *data,
                              size_t length, janus_buffer_t *output, janus_error_t *error);

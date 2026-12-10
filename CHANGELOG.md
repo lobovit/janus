@@ -29,6 +29,13 @@ pre-1.0 convention that breaking changes bump the minor version.
 - Header and trailer serialization rejects CR, LF, NUL and invalid field names
   at both HTTP/1.1 and HPACK emission points.
 
+### Fixed
+
+- Release completed HTTP/2 streams once both request and response sides are
+  closed, so a long-lived connection can serve more than the initial
+  concurrent-stream limit. Stream objects now keep stable addresses while
+  response flow-control windows are attached.
+
 ## [v0.1.3] - 2026-12-04
 
 ### Added

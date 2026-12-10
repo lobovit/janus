@@ -411,9 +411,9 @@ int test_h2_connection_flow_control(void) {
     JT_ASSERT_EQ_I64(janus_h2_connection_feed(&connection, window_update, sizeof(window_update),
                                               &output, &error),
                      0);
-    JT_ASSERT_EQ_I64(connection.streams[0].send_window, 65635);
+    JT_ASSERT_EQ_I64(connection.streams[0]->send_window, 65635);
 
-    connection.streams[0].recv_window = 5;
+    connection.streams[0]->recv_window = 5;
     janus_buffer_clear(&output);
     JT_ASSERT_EQ_I64(janus_h2_connection_feed(&connection, data, sizeof(data), &output, &error), 0);
     JT_ASSERT_EQ_U64(connection.stream_count, 0);
@@ -427,6 +427,71 @@ int test_h2_connection_flow_control(void) {
                          ((uint32_t)janus_buffer_const_data(&output)[11] << 8) |
                          (uint32_t)janus_buffer_const_data(&output)[12],
                      JANUS_H2_ERROR_FLOW_CONTROL_ERROR);
+    janus_buffer_free(&output);
+    janus_h2_connection_destroy(&connection);
+    return 0;
+}
+
+int test_h2_connection_stream_lifecycle(void) {
+    static const unsigned char client_settings[] = {0x00, 0x00, 0x00, 0x04, 0x00,
+                                                    0x00, 0x00, 0x00, 0x00};
+    unsigned char headers[] = {0x00, 0x00, 0x00, 0x01, 0x05, 0x00, 0x00, 0x00, 0x01};
+    unsigned char data_end[] = {0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01};
+    janus_h2_connection_t connection;
+    jt_h2_stream_state_t stream;
+    janus_buffer_t output;
+    janus_error_t error;
+    bool closed = false;
+    size_t index;
+
+    memset(&stream, 0, sizeof(stream));
+    JT_ASSERT_EQ_I64(jt_h2_conn_init(&connection), 0);
+    janus_h2_connection_set_stream_handler(&connection, jt_h2_stream_handler, &stream);
+    JT_ASSERT_EQ_I64(janus_buffer_init(&output, 256), 0);
+    JT_ASSERT_EQ_I64(janus_h2_connection_feed(&connection, (const unsigned char *)JANUS_H2_PREFACE,
+                                              JANUS_H2_PREFACE_LEN, &output, &error),
+                     0);
+    JT_ASSERT_EQ_I64(janus_h2_connection_feed(&connection, client_settings, sizeof(client_settings),
+                                              &output, &error),
+                     0);
+
+    for (index = 0; index < 101u; index++) {
+        uint32_t stream_id = (uint32_t)(2u * index + 1u);
+
+        headers[5] = (unsigned char)(stream_id >> 24);
+        headers[6] = (unsigned char)(stream_id >> 16);
+        headers[7] = (unsigned char)(stream_id >> 8);
+        headers[8] = (unsigned char)stream_id;
+        JT_ASSERT_EQ_I64(
+            janus_h2_connection_feed(&connection, headers, sizeof(headers), &output, &error), 0);
+        JT_ASSERT_EQ_I64(janus_h2_connection_stream_close_local(&connection, stream_id, &closed),
+                         0);
+        JT_ASSERT(closed);
+        JT_ASSERT_EQ_U64(connection.stream_count, 0);
+    }
+    JT_ASSERT_EQ_I64(connection.state, JANUS_H2_CONN_OPEN);
+    JT_ASSERT_EQ_U64(stream.frames, 101);
+
+    headers[4] = JANUS_H2_FLAG_END_HEADERS;
+    headers[5] = 0x00;
+    headers[6] = 0x00;
+    headers[7] = 0x00;
+    headers[8] = 203;
+    data_end[5] = 0x00;
+    data_end[6] = 0x00;
+    data_end[7] = 0x00;
+    data_end[8] = 203;
+    JT_ASSERT_EQ_I64(
+        janus_h2_connection_feed(&connection, headers, sizeof(headers), &output, &error), 0);
+    JT_ASSERT_EQ_I64(janus_h2_connection_stream_close_local(&connection, 203, &closed), 0);
+    JT_ASSERT(!closed);
+    JT_ASSERT_EQ_U64(connection.stream_count, 1);
+    JT_ASSERT_EQ_I64(
+        janus_h2_connection_feed(&connection, data_end, sizeof(data_end), &output, &error), 0);
+    JT_ASSERT_EQ_U64(connection.stream_count, 0);
+    JT_ASSERT_EQ_I64(janus_h2_connection_stream_close_local(&connection, 203, &closed), 0);
+    JT_ASSERT(closed);
+
     janus_buffer_free(&output);
     janus_h2_connection_destroy(&connection);
     return 0;
@@ -457,15 +522,15 @@ int test_h2_connection_initial_window_update(void) {
                      0);
     JT_ASSERT_EQ_I64(
         janus_h2_connection_feed(&connection, headers, sizeof(headers), &output, &error), 0);
-    JT_ASSERT_EQ_I64(connection.streams[0].send_window, 65535);
+    JT_ASSERT_EQ_I64(connection.streams[0]->send_window, 65535);
     JT_ASSERT_EQ_I64(
         janus_h2_connection_feed(&connection, window_1000, sizeof(window_1000), &output, &error),
         0);
-    JT_ASSERT_EQ_I64(connection.streams[0].send_window, 1000);
+    JT_ASSERT_EQ_I64(connection.streams[0]->send_window, 1000);
     JT_ASSERT_EQ_I64(
         janus_h2_connection_feed(&connection, window_2000, sizeof(window_2000), &output, &error),
         0);
-    JT_ASSERT_EQ_I64(connection.streams[0].send_window, 2000);
+    JT_ASSERT_EQ_I64(connection.streams[0]->send_window, 2000);
     janus_buffer_free(&output);
     janus_h2_connection_destroy(&connection);
     return 0;

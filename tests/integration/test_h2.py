@@ -189,6 +189,36 @@ class H2Tests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(body, b"h2c")
 
+    def test_h2c_reuses_one_connection_beyond_stream_limit(self):
+        port = free_port()
+        config = f':{port} {{\n    respond "h2c" 200\n}}\n'
+        with Janus(config, [port]):
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                sock.settimeout(5)
+                connection = H2Connection(
+                    config=H2Configuration(client_side=True, header_encoding="utf-8")
+                )
+                connection.initiate_connection()
+                sock.sendall(connection.data_to_send())
+                for index in range(120):
+                    stream_id = 1 + index * 2
+                    connection.send_headers(
+                        stream_id,
+                        [
+                            (":method", "GET"),
+                            (":scheme", "http"),
+                            (":authority", f"127.0.0.1:{port}"),
+                            (":path", "/"),
+                        ],
+                        end_stream=True,
+                    )
+                    sock.sendall(connection.data_to_send())
+                    ended, status, body, trailers = read_h2_response(sock, connection)
+                    self.assertTrue(ended, f"stream {stream_id} did not end")
+                    self.assertEqual(status, 200)
+                    self.assertEqual(body, b"h2c")
+                    self.assertEqual(trailers, {})
+
     def test_h2c_accepts_request_trailers(self):
         port = free_port()
         config = f':{port} {{\n    respond "trailers-ok" 200\n}}\n'

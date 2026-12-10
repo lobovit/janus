@@ -29,6 +29,8 @@ typedef struct janus_h2_dispatch_stream {
     bool proxy_pending;
     bool header_end_stream;
     bool trailers_end_stream;
+    bool remote_closed;
+    bool local_closed;
     bool response_initialized;
     bool async_headers_sent;
     bool async_body_done;
@@ -218,8 +220,8 @@ static janus_h2_stream_t *janus_h2_dispatch_connection_stream(janus_h2_dispatch_
         return NULL;
     }
     for (index = 0; index < dispatch->connection->stream_count; index++) {
-        if (dispatch->connection->streams[index].stream_id == stream_id) {
-            return &dispatch->connection->streams[index];
+        if (dispatch->connection->streams[index]->stream_id == stream_id) {
+            return dispatch->connection->streams[index];
         }
     }
     return NULL;
@@ -338,6 +340,7 @@ static int janus_h2_dispatch_finish_headers(janus_h2_dispatch_t *dispatch,
     size_t route_index = 0;
     int result;
 
+    stream->remote_closed = end_stream;
     {
         size_t block_length = janus_buffer_length(&stream->block);
 
@@ -464,6 +467,7 @@ static int janus_h2_dispatch_handle_headers(janus_h2_dispatch_t *dispatch,
         size_t consumed = 0;
 
         stream->trailers_end_stream = stream->header_end_stream;
+        stream->remote_closed = stream->header_end_stream;
         {
             size_t block_length = janus_buffer_length(&stream->block);
 
@@ -512,6 +516,8 @@ static int janus_h2_dispatch_handle_continuation(janus_h2_dispatch_t *dispatch,
         size_t consumed = 0;
         int result;
 
+        stream->trailers_end_stream = stream->header_end_stream;
+        stream->remote_closed = stream->header_end_stream;
         {
             size_t block_length = janus_buffer_length(&stream->block);
 
@@ -547,7 +553,13 @@ static int janus_h2_dispatch_handle_data(janus_h2_dispatch_t *dispatch,
     size_t length;
     int result;
 
-    if (stream == NULL || !stream->proxy_pending || stream->responded) {
+    if (stream == NULL) {
+        return 0;
+    }
+    if ((header->flags & JANUS_H2_FLAG_END_STREAM) != 0) {
+        stream->remote_closed = true;
+    }
+    if (!stream->proxy_pending || stream->responded) {
         return 0;
     }
     if ((header->flags & JANUS_H2_FLAG_PADDED) != 0) {
@@ -583,6 +595,7 @@ static int janus_h2_dispatch_handle_data(janus_h2_dispatch_t *dispatch,
         return result;
     }
     if ((header->flags & JANUS_H2_FLAG_END_STREAM) != 0) {
+        stream->remote_closed = true;
         return janus_h2_dispatch_proxy(dispatch, stream, output, error);
     }
     return 0;
@@ -647,6 +660,7 @@ int janus_h2_dispatch_flush(janus_h2_dispatch_t *dispatch, janus_buffer_t *outpu
             }
         }
     }
+    janus_h2_dispatch_cleanup(dispatch);
     return 0;
 }
 
@@ -671,7 +685,45 @@ int janus_h2_dispatch_tick(janus_h2_dispatch_t *dispatch, janus_buffer_t *output
             return result;
         }
     }
+    janus_h2_dispatch_cleanup(dispatch);
     return 0;
+}
+
+static bool janus_h2_dispatch_local_done(const janus_h2_dispatch_stream_t *stream) {
+    if (stream->response_initialized) {
+        return stream->response.ended && stream->async_proxy == NULL;
+    }
+    return stream->responded;
+}
+
+void janus_h2_dispatch_cleanup(janus_h2_dispatch_t *dispatch) {
+    size_t index = 0;
+
+    if (dispatch == NULL) {
+        return;
+    }
+    while (index < dispatch->stream_count) {
+        janus_h2_dispatch_stream_t *stream = &dispatch->streams[index];
+
+        if (!stream->local_closed && janus_h2_dispatch_local_done(stream)) {
+            bool closed = false;
+
+            if (dispatch->connection == NULL) {
+                stream->local_closed = true;
+            } else if (janus_h2_connection_stream_close_local(dispatch->connection,
+                                                              stream->stream_id, &closed) == 0) {
+                stream->local_closed = true;
+                if (closed) {
+                    stream->remote_closed = true;
+                }
+            }
+        }
+        if (stream->local_closed && stream->remote_closed) {
+            janus_h2_dispatch_remove(dispatch, index);
+            continue;
+        }
+        index++;
+    }
 }
 
 void janus_h2_dispatch_reset(void *user, uint32_t stream_id) {

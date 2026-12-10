@@ -333,6 +333,7 @@ int janus_h2_serve_conn_step(janus_h2_serve_conn_t *conn, const janus_poll_entry
             janus_deadline_set_ms(&conn->idle_deadline, conn->idle_timeout_ms);
         }
     }
+    janus_h2_dispatch_cleanup(conn->dispatch);
     if (janus_buffer_length(&conn->output) != 0 || entries[0].writable) {
         bool would_block = false;
 
